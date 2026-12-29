@@ -7,27 +7,18 @@ local HttpService = game:GetService("HttpService")
 local LocalPlayer = Players.LocalPlayer
 local Camera = workspace.CurrentCamera
 
--- [[ REMOVER UI E ESP ANTIGOS ]]
+-- [[ REMOVER UI ANTIGA ]]
 pcall(function()
     local old = game.CoreGui:FindFirstChild("Blossom_Style_Hub")
     if old then old:Destroy() end
     local oldEsp = game.CoreGui:FindFirstChild("Blossom_ESP_Layer")
     if oldEsp then oldEsp:Destroy() end
-    local oldFolder = game.CoreGui:FindFirstChild("Blossom_ESPFolder")
-    if oldFolder then oldFolder:Destroy() end
-
-    -- Limpa Highlights/Billboards órfãos no workspace de execuções anteriores
-    for _, d in ipairs(workspace:GetDescendants()) do
-        if d.Name == "ESP_Highlight" or d.Name == "ESP_Info" or d.Name == "Blossom_Highlight" or d.Name == "Blossom_Info" then
-            d:Destroy()
-        end
-    end
 end)
 
 -- [[ ESTADOS ]]
 local States = {
-    Wallhack = true,
-    InfoESP = true,
+    Wallhack = false,
+    InfoESP = false,
     Noclip = false,
     SpeedHack = false,
     SpeedValue = 32,
@@ -43,10 +34,6 @@ local States = {
     ShowRoleTag = true,
     ShowModAlert = true,
     TargetNearestOnly = false,
-
-    -- Proporcionalidade / Horizonte
-    ProportionalESP = true,
-    MaxESPDistance = 450,
 
     -- Roxo forte
     ESPColor = Color3.fromRGB(160, 0, 255),
@@ -114,22 +101,20 @@ local function SetState(key, value)
     if ToggleRefs[key] then ToggleRefs[key].apply(value) end
 end
 
-local function FormatMoneyShort(n)
-    n = tonumber(n) or 0
-    if n >= 1e6 then
-        return string.format("$%.1fM", n / 1e6)
-    elseif n >= 1e3 then
-        return string.format("$%.1fK", n / 1e3)
-    else
-        return string.format("$%d", math.floor(n))
+local function CommaFormat(n)
+    local formatted = tostring(math.floor(tonumber(n) or 0))
+    while true do
+        local k
+        formatted, k = formatted:gsub("^(-?%d+)(%d%d%d)", "%1,%2")
+        if k == 0 then break end
     end
+    return formatted
 end
 
 -- =====================================================================
--- TABELA DE PREÇOS DINÂMICA + CACHE DE BAG
+-- TABELA DE PREÇOS DINÂMICA (para calcular BagValue via InvJson)
 -- =====================================================================
 local ItemPrices = nil
-local BagCache = {}
 
 local function ExtractPrice(val)
     if type(val) == "number" then return val end
@@ -210,42 +195,28 @@ local function SumInvJsonValue(jsonStr)
 end
 
 local function GetBagValue(player, char)
-    local now = tick()
-    local cached = BagCache[player]
-    if cached and (now - cached.last) < 0.5 then
-        return cached.val
-    end
-
-    local val = 0
+    -- 1) Tenta atributos diretos (player / character)
     local v = player:GetAttribute("BagValue")
-    if type(v) == "number" and v > 0 then
-        val = v
-    else
-        v = char:GetAttribute("BagValue")
-        if type(v) == "number" and v > 0 then
-            val = v
-        else
-            local obj = player:FindFirstChild("BagValue") or char:FindFirstChild("BagValue")
-            if obj and (obj:IsA("IntValue") or obj:IsA("NumberValue")) and obj.Value > 0 then
-                val = obj.Value
-            else
-                local invJson = player:GetAttribute("InvJson") or char:GetAttribute("InvJson")
-                if type(invJson) == "string" then
-                    local calc = SumInvJsonValue(invJson)
-                    if calc and calc > 0 then val = calc end
-                end
-            end
-        end
+    if type(v) == "number" and v > 0 then return v end
+
+    v = char:GetAttribute("BagValue")
+    if type(v) == "number" and v > 0 then return v end
+
+    -- 2) ValueObjects
+    local obj = player:FindFirstChild("BagValue") or char:FindFirstChild("BagValue")
+    if obj and (obj:IsA("IntValue") or obj:IsA("NumberValue")) and obj.Value > 0 then
+        return obj.Value
     end
 
-    BagCache[player] = { val = val, last = now }
-    return val
-end
+    -- 3) Fallback: calcula pelo InvJson
+    local invJson = player:GetAttribute("InvJson") or char:GetAttribute("InvJson")
+    if type(invJson) == "string" then
+        local calc = SumInvJsonValue(invJson)
+        if calc and calc > 0 then return calc end
+    end
 
--- [[ PASTA DE ESP NO COREGUI (IMUNE À LIMPEZA DO PERSONAGEM) ]]
-local ESPFolder = Instance.new("Folder")
-ESPFolder.Name = "Blossom_ESPFolder"
-ESPFolder.Parent = game.CoreGui
+    return 0
+end
 
 -- [[ INTERFACE ]]
 local ScreenGui = Instance.new("ScreenGui")
@@ -634,14 +605,6 @@ local filterCard = CreateCard(RightCol, 4)
 CreateBlossomDropdown(filterCard, "Target Filter", {"All Players", "Nearest Only"}, "All Players", 1, function(val)
     States.TargetNearestOnly = (val == "Nearest Only")
 end)
-CreateBlossomToggle(filterCard, "Proportional Horizon Scale", "ProportionalESP", 2)
-CreateBlossomDropdown(filterCard, "Max ESP Distance", {"120", "250", "450", "600", "Infinite"}, "450", 3, function(val)
-    if val == "Infinite" then
-        States.MaxESPDistance = math.huge
-    else
-        States.MaxESPDistance = tonumber(val) or 450
-    end
-end)
 
 CreateGroupHeader(RightCol, "Quick Actions", 5)
 local quickCard = CreateCard(RightCol, 6)
@@ -864,7 +827,7 @@ UserInputService.InputChanged:Connect(function(input)
 end)
 
 -- =====================================================================
--- ESP 3D CORRIGIDO (PARENT NO COREGUI + ESPERA CARREGAMENTO + PRIORIDADE)
+-- ESP 3D
 -- =====================================================================
 local ESPData = {}
 
@@ -878,19 +841,18 @@ local function GetArmorInfo(char, player)
     return armor, armorMax
 end
 
-local function GetRoleTag(player, compact)
+local function GetRoleTag(player)
     local role = player:GetAttribute("Role")
     if type(role) ~= "string" or role == "" then return nil, nil end
     local low = role:lower()
     if low == "criminal" or low == "bandido" then
-        return compact and "[B]" or "[BANDIDO]", "rgb(255, 60, 60)"
+        return "[BANDIDO]", "rgb(255, 60, 60)"
     elseif low == "cop" or low == "police" or low == "officer" then
-        return compact and "[COP]" or "[COP]", "rgb(60, 150, 255)"
+        return "[COP]", "rgb(60, 150, 255)"
     elseif low == "civilian" or low == "civil" or low == "citizen" then
-        return compact and "[C]" or "[CIVIL]", "rgb(200, 200, 200)"
+        return "[CIVIL]", "rgb(200, 200, 200)"
     else
-        return compact and ("[" .. string.upper(string.sub(role, 1, 1)) .. "]")
-            or ("[" .. string.upper(role) .. "]"), "rgb(200, 200, 200)"
+        return "[" .. string.upper(role) .. "]", "rgb(200, 200, 200)"
     end
 end
 
@@ -906,9 +868,8 @@ local function WaitForCharacter(char, timeout)
     timeout = timeout or 15
     local t = 0
     while t < timeout do
-        if not char then return false end
-        if char:IsDescendantOf(workspace)
-           and char:FindFirstChildOfClass("Humanoid")
+        if not char or not char:IsDescendantOf(workspace) then return false end
+        if char:FindFirstChildOfClass("Humanoid")
            and char:FindFirstChild("HumanoidRootPart")
            and char:FindFirstChild("Head") then
             return true
@@ -916,20 +877,15 @@ local function WaitForCharacter(char, timeout)
         task.wait(0.1)
         t = t + 0.1
     end
-    return char ~= nil and char:IsDescendantOf(workspace)
+    return char and char:IsDescendantOf(workspace)
 end
 
 local function SetupESP(player, char)
     if player == LocalPlayer then return end
-    if not char then return end
+    if not char or not char:IsDescendantOf(workspace) then return end
 
     RemoveESP(player)
 
-    -- Espera o personagem entrar no workspace e carregar as partes (não aborta antes!)
-    local ok = WaitForCharacter(char, 15)
-    if not ok or not char.Parent then return end
-
-    -- Highlight parented no ESPFolder (CoreGui) + Adornee no personagem -> imune a limpeza do jogo
     local h = Instance.new("Highlight")
     h.Name = "ESP_Highlight"
     h.Adornee = char
@@ -939,19 +895,15 @@ local function SetupESP(player, char)
     h.OutlineTransparency = States.HighlightOutlineTransparency
     h.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
     h.Enabled = false
-    h.Parent = ESPFolder
+    h.Parent = char
 
-    -- BillboardGui parented no ESPFolder + Adornee no Head -> imune a limpeza
     local billboard = Instance.new("BillboardGui")
     billboard.Name = "ESP_Info"
-    billboard.Size = UDim2.new(0, 230, 0, 52)
+    billboard.Size = UDim2.new(0, 320, 0, 86)
     billboard.AlwaysOnTop = true
-    billboard.LightInfluence = 0
-    billboard.StudsOffset = Vector3.new(0, 2.7, 0)
-    billboard.MaxDistance = 1000
-    billboard.Adornee = char:FindFirstChild("Head") or char:FindFirstChild("HumanoidRootPart")
+    billboard.StudsOffset = Vector3.new(0, 3.0, 0)
     billboard.Enabled = false
-    billboard.Parent = ESPFolder
+    billboard.Parent = char
 
     local label = Instance.new("TextLabel")
     label.Name = "InfoLabel"
@@ -959,19 +911,26 @@ local function SetupESP(player, char)
     label.BackgroundTransparency = 1
     label.Font = Enum.Font.GothamBold
     label.TextSize = 13
-    label.TextStrokeTransparency = 0.35
+    label.TextStrokeTransparency = 0.4
     label.RichText = true
     label.TextYAlignment = Enum.TextYAlignment.Bottom
-    label.TextXAlignment = Enum.TextXAlignment.Center
     label.TextColor3 = Color3.fromRGB(255, 255, 255)
     label.Parent = billboard
 
-    ESPData[player] = {
+    local data = {
         char = char,
         highlight = h,
         billboard = billboard,
         label = label,
     }
+    ESPData[player] = data
+
+    task.spawn(function()
+        local ok = WaitForCharacter(char, 15)
+        if not ok or not char:IsDescendantOf(workspace) then return end
+        if ESPData[player] ~= data then return end
+        billboard.Adornee = char:FindFirstChild("Head") or char:FindFirstChild("HumanoidRootPart")
+    end)
 end
 
 local function HookPlayer(player)
@@ -993,36 +952,34 @@ Players.PlayerRemoving:Connect(RemoveESP)
 -- RENDER LOOP 3D ESP
 -- =====================================================================
 RunService.RenderStepped:Connect(function()
-    Camera = workspace.CurrentCamera
-
     local myRoot = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
-
-    -- Coleta distâncias e ordena para priorizar os 28 mais próximos no Highlight (limite Roblox = 31)
-    local ordered = {}
-    for player, data in pairs(ESPData) do
-        local char = data.char
-        if char and char.Parent then
-            local rootPart = char:FindFirstChild("HumanoidRootPart")
-            local dist = (myRoot and rootPart) and (myRoot.Position - rootPart.Position).Magnitude or 0
-            table.insert(ordered, { player = player, data = data, dist = dist })
-        else
-            RemoveESP(player)
-        end
-    end
-    table.sort(ordered, function(a, b) return a.dist < b.dist end)
 
     local nearestPlayer = nil
     local filterByNearest = States.TargetNearestOnly and myRoot ~= nil
-    if filterByNearest and #ordered > 0 then
-        nearestPlayer = ordered[1].player
+    if filterByNearest then
+        local nearestDist = math.huge
+        for player, data in pairs(ESPData) do
+            local char = data.char
+            if char and char.Parent then
+                local root = char:FindFirstChild("HumanoidRootPart")
+                if root then
+                    local d = (myRoot.Position - root.Position).Magnitude
+                    if d < nearestDist then
+                        nearestDist = d
+                        nearestPlayer = player
+                    end
+                end
+            end
+        end
     end
 
-    local highlightBudget = 28
-
-    for idx, entry in ipairs(ordered) do
-        local player = entry.player
-        local data = entry.data
+    for player, data in pairs(ESPData) do
         local char = data.char
+        if not char or not char.Parent then
+            RemoveESP(player)
+            continue
+        end
+
         local hum = char:FindFirstChildOfClass("Humanoid")
         local rootPart = char:FindFirstChild("HumanoidRootPart")
 
@@ -1032,126 +989,70 @@ RunService.RenderStepped:Connect(function()
             continue
         end
 
-        local dist = math.floor(entry.dist)
         local visible = true
-
         if filterByNearest and nearestPlayer and nearestPlayer ~= player then
             visible = false
         end
-        if dist > States.MaxESPDistance then
-            visible = false
-        end
 
-        -- Highlight (respeita orçamento de 28 para nunca estourar limite do Roblox)
         if data.highlight then
-            local canHighlight = (idx <= highlightBudget)
-            data.highlight.Enabled = States.Wallhack and visible and canHighlight
+            data.highlight.Enabled = States.Wallhack and visible
             data.highlight.FillColor = States.ESPColor
             data.highlight.OutlineColor = States.ESPColor
             data.highlight.FillTransparency = States.HighlightFillTransparency
             data.highlight.OutlineTransparency = States.HighlightOutlineTransparency
-            -- Garante adornee sempre apontando pro char atual
-            if data.highlight.Adornee ~= char then
-                data.highlight.Adornee = char
-            end
         end
 
-        -- Billboard Info
         if data.billboard and data.label then
-            local head = char:FindFirstChild("Head")
             if not data.billboard.Adornee or not data.billboard.Adornee.Parent then
-                data.billboard.Adornee = head or rootPart
+                data.billboard.Adornee = char:FindFirstChild("Head") or rootPart
             end
-            data.billboard.StudsOffset = Vector3.new(0, 2.7, 0)
 
             data.billboard.Enabled = States.InfoESP and visible
             if States.InfoESP and visible then
-                local scale = 1
-                local compact = false
-                local minimal = false
-
-                if States.ProportionalESP then
-                    scale = math.clamp(85 / math.max(dist, 40), 0.42, 1.05)
-                    if dist > 240 then
-                        minimal = true
-                        scale = math.clamp(70 / math.max(dist, 40), 0.36, 0.55)
-                    elseif dist > 110 then
-                        compact = true
-                    end
-                end
-
                 local lines = {}
 
-                -- Linha 1: [MOD] + Nome + Role
+                -- Linha 1: [MOD] + Nome + [ROLE]
                 local headerParts = {}
                 if States.ShowModAlert and player:GetAttribute("IsModerator") == true then
                     table.insert(headerParts, '<font color="rgb(255, 40, 40)">[MOD]</font>')
                 end
-
-                local shownName = player.Name
-                if minimal and #shownName > 10 then
-                    shownName = string.sub(shownName, 1, 9) .. "…"
-                elseif compact and #shownName > 14 then
-                    shownName = string.sub(shownName, 1, 13) .. "…"
-                end
-
-                table.insert(headerParts, string.format('<font color="rgb(255, 255, 0)">%s</font>', shownName))
-
+                table.insert(headerParts, string.format('<font color="rgb(255, 255, 0)">%s</font>', player.Name))
                 if States.ShowRoleTag then
-                    local tag, color = GetRoleTag(player, compact or minimal)
+                    local tag, color = GetRoleTag(player)
                     if tag then
                         table.insert(headerParts, string.format('<font color="%s">%s</font>', color, tag))
                     end
                 end
                 table.insert(lines, table.concat(headerParts, " "))
 
-                -- Linha 2: HP / Armor / Dist
+                -- Linha 2: HP | Armor | Dist
                 local infoParts = {}
                 if States.ShowHealth then
-                    local hpFmt = (compact or minimal) and ("HP %d") or ("HP: %d")
-                    table.insert(infoParts, string.format('<font color="rgb(0, 255, 80)">' .. hpFmt .. '</font>', math.floor(hum.Health)))
+                    table.insert(infoParts, string.format('<font color="rgb(0, 255, 80)">HP: %d</font>', math.floor(hum.Health)))
                 end
-
-                if not minimal then
-                    if States.ShowArmor then
-                        local armor, armorMax = GetArmorInfo(char, player)
-                        if armor > 0 then
-                            local armorStr
-                            if compact then
-                                armorStr = string.format("AR %d", math.floor(armor))
-                            elseif armorMax > 0 then
-                                armorStr = string.format("Armor: %d/%d", math.floor(armor), math.floor(armorMax))
-                            else
-                                armorStr = string.format("Armor: %d", math.floor(armor))
-                            end
-                            table.insert(infoParts, string.format('<font color="rgb(0, 170, 255)">%s</font>', armorStr))
-                        end
-                    end
-
-                    if States.ShowDistance then
-                        local distFmt = compact and ("%dm") or ("Dist: %d")
-                        table.insert(infoParts, string.format('<font color="rgb(255, 60, 60)">' .. distFmt .. '</font>', dist))
+                if States.ShowArmor then
+                    local armor, armorMax = GetArmorInfo(char, player)
+                    if armor > 0 then
+                        local armorStr = armorMax > 0 and string.format("Armor: %d/%d", math.floor(armor), math.floor(armorMax)) or string.format("Armor: %d", math.floor(armor))
+                        table.insert(infoParts, string.format('<font color="rgb(0, 170, 255)">%s</font>', armorStr))
                     end
                 end
-
+                if States.ShowDistance then
+                    local dist = myRoot and math.floor((myRoot.Position - rootPart.Position).Magnitude) or 0
+                    table.insert(infoParts, string.format('<font color="rgb(255, 60, 60)">Dist: %d</font>', dist))
+                end
                 if #infoParts > 0 then
                     table.insert(lines, table.concat(infoParts, " | "))
                 end
 
-                -- Linha 3: Bag Value (apenas perto)
-                if States.ShowBagValue and not compact and not minimal then
+                -- Linha 3: Bag Value (com fallback via InvJson)
+                if States.ShowBagValue then
                     local bagVal = GetBagValue(player, char)
                     if bagVal and bagVal > 0 then
-                        table.insert(lines, string.format('<font color="rgb(255, 215, 0)">Bag: %s</font>', FormatMoneyShort(bagVal)))
+                        table.insert(lines, string.format('<font color="rgb(255, 215, 0)">Bag: $%s</font>', CommaFormat(bagVal)))
                     end
                 end
 
-                local lineCount = #lines
-                local baseW = 230
-                local baseH = (lineCount == 1) and 22 or (lineCount == 2 and 42 or 62)
-
-                data.billboard.Size = UDim2.new(0, math.floor(baseW * scale), 0, math.floor(baseH * scale))
-                data.label.TextSize = math.clamp(math.floor(13 * scale), 7, 14)
                 data.label.Text = table.concat(lines, "\n")
             end
         end
@@ -1162,7 +1063,6 @@ end)
 -- COMBAT
 -- =====================================================================
 local function GetClosestPlayer()
-    Camera = workspace.CurrentCamera
     local closest = nil
     local shortestDist = math.huge
     local mousePos = UserInputService:GetMouseLocation()
@@ -1186,7 +1086,6 @@ local function GetClosestPlayer()
 end
 
 RunService.RenderStepped:Connect(function()
-    Camera = workspace.CurrentCamera
     if States.Aimbot and UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton2) then
         local target = GetClosestPlayer()
         if target and target.Character then
@@ -1212,120 +1111,17 @@ local function IsRecoilKey(name)
     return false
 end
 
-local NoRecoilModules = {}
-local NoRecoilScanned = false
-
-local function ScanNoRecoilModules()
-    if NoRecoilScanned then return end
-    NoRecoilScanned = true
-
-    local roots = {
-        LocalPlayer:FindFirstChild("PlayerScripts"),
-        game:GetService("ReplicatedStorage")
-    }
-    for _, root in ipairs(roots) do
-        if root then
-            for _, d in ipairs(root:GetDescendants()) do
-                if d:IsA("ModuleScript") then
-                    local ok, mod = pcall(require, d)
-                    if ok and type(mod) == "table" then
-                        if mod.fireKick ~= nil or mod.viewShake ~= nil or mod.recoil ~= nil or mod.spread ~= nil then
-                            table.insert(NoRecoilModules, mod)
-                        end
-                    end
-                end
-            end
-        end
-    end
-end
-
-local function ApplyNoRecoilSettings()
-    if not States.NoRecoil then return end
-
-    local raw = LocalPlayer:GetAttribute("SettingsJson")
-    if type(raw) == "string" and raw ~= "" then
-        local ok, data = pcall(function() return HttpService:JSONDecode(raw) end)
-        if ok and type(data) == "table" then
-            local changed = false
-            if data.fireKick ~= false then data.fireKick = false; changed = true end
-            if data.viewShake ~= false then data.viewShake = false; changed = true end
-            if changed then
-                pcall(function()
-                    LocalPlayer:SetAttribute("SettingsJson", HttpService:JSONEncode(data))
-                end)
-            end
-        end
-    end
-
-    if not NoRecoilScanned then ScanNoRecoilModules() end
-    for _, mod in ipairs(NoRecoilModules) do
-        pcall(function()
-            if mod.fireKick ~= nil then mod.fireKick = false end
-            if mod.viewShake ~= nil then mod.viewShake = false end
-            if type(mod.recoil) == "number" then mod.recoil = 0 end
-            if type(mod.spread) == "number" then mod.spread = 0 end
-        end)
-    end
-end
-
-task.spawn(function()
-    task.wait(1)
-    ApplyNoRecoilSettings()
-    while true do
-        task.wait(2)
-        if States.NoRecoil then
-            ApplyNoRecoilSettings()
-        end
-    end
-end)
-
-local lastPitch = nil
-local lastShotSeed = nil
-
-RunService.RenderStepped:Connect(function()
-    Camera = workspace.CurrentCamera
-    if not Camera then return end
-
-    local pitch = math.asin(math.clamp(Camera.CFrame.LookVector.Y, -1, 1))
-
-    if States.NoRecoil then
-        local shotSeed = LocalPlayer:GetAttribute("ShotSeed")
-        local shotNow = false
-        if shotSeed ~= nil and shotSeed ~= lastShotSeed then
-            lastShotSeed = shotSeed
-            shotNow = true
-        end
-
-        local firing = UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton1)
-        local mouseDelta = UserInputService:GetMouseDelta()
-        local aiming = States.Aimbot and UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton2)
-
-        if lastPitch and not aiming and (shotNow or firing) then
-            local pitchDelta = pitch - lastPitch
-            if pitchDelta > 0.004 and mouseDelta.Y < 3 then
-                Camera.CFrame = Camera.CFrame * CFrame.Angles(-pitchDelta, 0, 0)
-                pitch = lastPitch
-            end
-        end
-    else
-        lastShotSeed = LocalPlayer:GetAttribute("ShotSeed")
-    end
-
-    lastPitch = pitch
-end)
-
 if hookmetamethod then
     pcall(function()
         local oldIndex
         oldIndex = hookmetamethod(game, "__index", function(self, key)
-            local cam = workspace.CurrentCamera
-            if States.SilentAim and self == cam and key == "CFrame" then
+            if States.SilentAim and self == Camera and key == "CFrame" then
                 local target = GetClosestPlayer()
                 if target and target.Character then
                     local part = target.Character:FindFirstChild(States.AimPart)
                         or target.Character:FindFirstChild("HumanoidRootPart")
                     if part then
-                        return CFrame.new(cam.CFrame.Position, part.Position)
+                        return CFrame.new(Camera.CFrame.Position, part.Position)
                     end
                 end
             end
@@ -1335,7 +1131,6 @@ if hookmetamethod then
                 if type(orig) == "function" then
                     return function(inst, attrName)
                         if IsRecoilKey(attrName) then return 0 end
-                        if attrName == "ShotSeed" then return 1 end
                         return orig(inst, attrName)
                     end
                 end
@@ -1369,18 +1164,6 @@ if hookmetamethod then
                 local ok2, isHum = pcall(function() return self:IsA("Humanoid") end)
                 if ok2 and isHum then return end
             end
-
-            local cam = workspace.CurrentCamera
-            if States.NoRecoil and self == cam and key == "CFrame" then
-                local curPitch = math.asin(math.clamp(cam.CFrame.LookVector.Y, -1, 1))
-                local newPitch = math.asin(math.clamp(value.LookVector.Y, -1, 1))
-                local deltaPitch = newPitch - curPitch
-                local mouseDelta = UserInputService:GetMouseDelta()
-                if deltaPitch > 0.005 and math.abs(mouseDelta.Y) < 4 then
-                    value = value * CFrame.Angles(-deltaPitch, 0, 0)
-                end
-            end
-
             return oldNewIndex(self, key, value)
         end)
     end)
