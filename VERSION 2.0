@@ -41,8 +41,8 @@ local function SetupESP(player, char)
     if player == LocalPlayer then return end
     if not char then return end
 
-    if ESPData[player] then
-        ESPData[player].visuals.box.Parent:Destroy() -- Remove a box antiga
+    if ESPData[player] and ESPData[player].visuals then
+        ESPData[player].visuals.box:Destroy()
     end
 
     local visuals = CreateBox()
@@ -67,11 +67,14 @@ local function HookPlayer(player)
 end
 
 task.spawn(function()
-    while task.wait(2) do
+    while task.wait(1) do
         for _, player in ipairs(Players:GetPlayers()) do
-            if player ~= LocalPlayer and player.Character then
-                if not ESPData[player] or ESPData[player].char ~= player.Character then
-                    SetupESP(player, player.Character)
+            if player ~= LocalPlayer then
+                local char = player.Character
+                if char and char:FindFirstChild("HumanoidRootPart") then
+                    if not ESPData[player] or ESPData[player].char ~= char then
+                        SetupESP(player, char)
+                    end
                 end
             end
         end
