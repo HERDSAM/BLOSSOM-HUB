@@ -35,6 +35,10 @@ local States = {
     ShowModAlert = true,
     TargetNearestOnly = false,
 
+    -- Proporcionalidade / Horizonte
+    ProportionalESP = true,
+    MaxESPDistance = 450,
+
     -- Roxo forte
     ESPColor = Color3.fromRGB(160, 0, 255),
     AllyColor = Color3.fromRGB(160, 0, 255),
@@ -111,10 +115,22 @@ local function CommaFormat(n)
     return formatted
 end
 
+local function FormatMoneyShort(n)
+    n = tonumber(n) or 0
+    if n >= 1e6 then
+        return string.format("$%.1fM", n / 1e6)
+    elseif n >= 1e3 then
+        return string.format("$%.1fK", n / 1e3)
+    else
+        return string.format("$%d", math.floor(n))
+    end
+end
+
 -- =====================================================================
--- TABELA DE PREÇOS DINÂMICA (para calcular BagValue via InvJson)
+-- TABELA DE PREÇOS DINÂMICA + CACHE DE BAG
 -- =====================================================================
 local ItemPrices = nil
+local BagCache = {}
 
 local function ExtractPrice(val)
     if type(val) == "number" then return val end
@@ -195,27 +211,40 @@ local function SumInvJsonValue(jsonStr)
 end
 
 local function GetBagValue(player, char)
-    -- 1) Tenta atributos diretos (player / character)
+    local now = tick()
+    local cached = BagCache[player]
+    if cached and (now - cached.last) < 0.5 then
+        return cached.val
+    end
+
+    local val = 0
+
+    -- 1) Atributos diretos
     local v = player:GetAttribute("BagValue")
-    if type(v) == "number" and v > 0 then return v end
-
-    v = char:GetAttribute("BagValue")
-    if type(v) == "number" and v > 0 then return v end
-
-    -- 2) ValueObjects
-    local obj = player:FindFirstChild("BagValue") or char:FindFirstChild("BagValue")
-    if obj and (obj:IsA("IntValue") or obj:IsA("NumberValue")) and obj.Value > 0 then
-        return obj.Value
+    if type(v) == "number" and v > 0 then
+        val = v
+    else
+        v = char:GetAttribute("BagValue")
+        if type(v) == "number" and v > 0 then
+            val = v
+        else
+            -- 2) ValueObjects
+            local obj = player:FindFirstChild("BagValue") or char:FindFirstChild("BagValue")
+            if obj and (obj:IsA("IntValue") or obj:IsA("NumberValue")) and obj.Value > 0 then
+                val = obj.Value
+            else
+                -- 3) Fallback InvJson
+                local invJson = player:GetAttribute("InvJson") or char:GetAttribute("InvJson")
+                if type(invJson) == "string" then
+                    local calc = SumInvJsonValue(invJson)
+                    if calc and calc > 0 then val = calc end
+                end
+            end
+        end
     end
 
-    -- 3) Fallback: calcula pelo InvJson
-    local invJson = player:GetAttribute("InvJson") or char:GetAttribute("InvJson")
-    if type(invJson) == "string" then
-        local calc = SumInvJsonValue(invJson)
-        if calc and calc > 0 then return calc end
-    end
-
-    return 0
+    BagCache[player] = { val = val, last = now }
+    return val
 end
 
 -- [[ INTERFACE ]]
@@ -605,6 +634,14 @@ local filterCard = CreateCard(RightCol, 4)
 CreateBlossomDropdown(filterCard, "Target Filter", {"All Players", "Nearest Only"}, "All Players", 1, function(val)
     States.TargetNearestOnly = (val == "Nearest Only")
 end)
+CreateBlossomToggle(filterCard, "Proportional Horizon Scale", "ProportionalESP", 2)
+CreateBlossomDropdown(filterCard, "Max ESP Distance", {"120", "250", "450", "600", "Infinite"}, "450", 3, function(val)
+    if val == "Infinite" then
+        States.MaxESPDistance = math.huge
+    else
+        States.MaxESPDistance = tonumber(val) or 450
+    end
+end)
 
 CreateGroupHeader(RightCol, "Quick Actions", 5)
 local quickCard = CreateCard(RightCol, 6)
@@ -827,7 +864,7 @@ UserInputService.InputChanged:Connect(function(input)
 end)
 
 -- =====================================================================
--- ESP 3D
+-- ESP 3D PROPORCIONAL E FIXO ACIMA DO HIGHLIGHT
 -- =====================================================================
 local ESPData = {}
 
@@ -841,18 +878,19 @@ local function GetArmorInfo(char, player)
     return armor, armorMax
 end
 
-local function GetRoleTag(player)
+local function GetRoleTag(player, compact)
     local role = player:GetAttribute("Role")
     if type(role) ~= "string" or role == "" then return nil, nil end
     local low = role:lower()
     if low == "criminal" or low == "bandido" then
-        return "[BANDIDO]", "rgb(255, 60, 60)"
+        return compact and "[B]" or "[BANDIDO]", "rgb(255, 60, 60)"
     elseif low == "cop" or low == "police" or low == "officer" then
-        return "[COP]", "rgb(60, 150, 255)"
+        return compact and "[COP]" or "[COP]", "rgb(60, 150, 255)"
     elseif low == "civilian" or low == "civil" or low == "citizen" then
-        return "[CIVIL]", "rgb(200, 200, 200)"
+        return compact and "[C]" or "[CIVIL]", "rgb(200, 200, 200)"
     else
-        return "[" .. string.upper(role) .. "]", "rgb(200, 200, 200)"
+        return compact and ("[" .. string.upper(string.sub(role, 1, 1)) .. "]")
+            or ("[" .. string.upper(role) .. "]"), "rgb(200, 200, 200)"
     end
 end
 
@@ -899,9 +937,12 @@ local function SetupESP(player, char)
 
     local billboard = Instance.new("BillboardGui")
     billboard.Name = "ESP_Info"
-    billboard.Size = UDim2.new(0, 320, 0, 86)
+    billboard.Size = UDim2.new(0, 230, 0, 52)
     billboard.AlwaysOnTop = true
-    billboard.StudsOffset = Vector3.new(0, 3.0, 0)
+    billboard.LightInfluence = 0
+    -- Fixo logo acima do topo do Highlight 3D (cabeça + 2.7 studs)
+    billboard.StudsOffset = Vector3.new(0, 2.7, 0)
+    billboard.MaxDistance = 1000
     billboard.Enabled = false
     billboard.Parent = char
 
@@ -911,9 +952,10 @@ local function SetupESP(player, char)
     label.BackgroundTransparency = 1
     label.Font = Enum.Font.GothamBold
     label.TextSize = 13
-    label.TextStrokeTransparency = 0.4
+    label.TextStrokeTransparency = 0.35
     label.RichText = true
     label.TextYAlignment = Enum.TextYAlignment.Bottom
+    label.TextXAlignment = Enum.TextXAlignment.Center
     label.TextColor3 = Color3.fromRGB(255, 255, 255)
     label.Parent = billboard
 
@@ -922,6 +964,7 @@ local function SetupESP(player, char)
         highlight = h,
         billboard = billboard,
         label = label,
+        baseW = 230,
     }
     ESPData[player] = data
 
@@ -949,7 +992,7 @@ Players.PlayerAdded:Connect(HookPlayer)
 Players.PlayerRemoving:Connect(RemoveESP)
 
 -- =====================================================================
--- RENDER LOOP 3D ESP
+-- RENDER LOOP 3D ESP (PROPORCIONAL + FIXO ACIMA DO HIGHLIGHT)
 -- =====================================================================
 RunService.RenderStepped:Connect(function()
     local myRoot = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
@@ -994,6 +1037,11 @@ RunService.RenderStepped:Connect(function()
             visible = false
         end
 
+        local dist = myRoot and math.floor((myRoot.Position - rootPart.Position).Magnitude) or 0
+        if dist > States.MaxESPDistance then
+            visible = false
+        end
+
         if data.highlight then
             data.highlight.Enabled = States.Wallhack and visible
             data.highlight.FillColor = States.ESPColor
@@ -1003,56 +1051,103 @@ RunService.RenderStepped:Connect(function()
         end
 
         if data.billboard and data.label then
+            local head = char:FindFirstChild("Head")
             if not data.billboard.Adornee or not data.billboard.Adornee.Parent then
-                data.billboard.Adornee = char:FindFirstChild("Head") or rootPart
+                data.billboard.Adornee = head or rootPart
             end
+            -- Mantém fixo exatamente acima do Highlight 3D
+            data.billboard.StudsOffset = Vector3.new(0, 2.7, 0)
 
             data.billboard.Enabled = States.InfoESP and visible
             if States.InfoESP and visible then
+                -- Escala proporcional (horizonte fica menor, sem poluir)
+                local scale = 1
+                local compact = false
+                local minimal = false
+
+                if States.ProportionalESP then
+                    scale = math.clamp(85 / math.max(dist, 40), 0.42, 1.05)
+                    if dist > 240 then
+                        minimal = true
+                        scale = math.clamp(70 / math.max(dist, 40), 0.36, 0.55)
+                    elseif dist > 110 then
+                        compact = true
+                    end
+                end
+
                 local lines = {}
 
-                -- Linha 1: [MOD] + Nome + [ROLE]
+                -- Linha 1: [MOD] + Nome (amarelo) + Role
                 local headerParts = {}
                 if States.ShowModAlert and player:GetAttribute("IsModerator") == true then
                     table.insert(headerParts, '<font color="rgb(255, 40, 40)">[MOD]</font>')
                 end
-                table.insert(headerParts, string.format('<font color="rgb(255, 255, 0)">%s</font>', player.Name))
+
+                local shownName = player.Name
+                if minimal and #shownName > 10 then
+                    shownName = string.sub(shownName, 1, 9) .. "…"
+                elseif compact and #shownName > 14 then
+                    shownName = string.sub(shownName, 1, 13) .. "…"
+                end
+
+                table.insert(headerParts, string.format('<font color="rgb(255, 255, 0)">%s</font>', shownName))
+
                 if States.ShowRoleTag then
-                    local tag, color = GetRoleTag(player)
+                    local tag, color = GetRoleTag(player, compact or minimal)
                     if tag then
                         table.insert(headerParts, string.format('<font color="%s">%s</font>', color, tag))
                     end
                 end
                 table.insert(lines, table.concat(headerParts, " "))
 
-                -- Linha 2: HP | Armor | Dist
+                -- Linha 2: HP / Armor / Dist
                 local infoParts = {}
                 if States.ShowHealth then
-                    table.insert(infoParts, string.format('<font color="rgb(0, 255, 80)">HP: %d</font>', math.floor(hum.Health)))
+                    local hpFmt = (compact or minimal) and ("HP %d") or ("HP: %d")
+                    table.insert(infoParts, string.format('<font color="rgb(0, 255, 80)">' .. hpFmt .. '</font>', math.floor(hum.Health)))
                 end
-                if States.ShowArmor then
-                    local armor, armorMax = GetArmorInfo(char, player)
-                    if armor > 0 then
-                        local armorStr = armorMax > 0 and string.format("Armor: %d/%d", math.floor(armor), math.floor(armorMax)) or string.format("Armor: %d", math.floor(armor))
-                        table.insert(infoParts, string.format('<font color="rgb(0, 170, 255)">%s</font>', armorStr))
+
+                if not minimal then
+                    if States.ShowArmor then
+                        local armor, armorMax = GetArmorInfo(char, player)
+                        if armor > 0 then
+                            local armorStr
+                            if compact then
+                                armorStr = string.format("AR %d", math.floor(armor))
+                            elseif armorMax > 0 then
+                                armorStr = string.format("Armor: %d/%d", math.floor(armor), math.floor(armorMax))
+                            else
+                                armorStr = string.format("Armor: %d", math.floor(armor))
+                            end
+                            table.insert(infoParts, string.format('<font color="rgb(0, 170, 255)">%s</font>', armorStr))
+                        end
+                    end
+
+                    if States.ShowDistance then
+                        local distFmt = compact and ("%dm") or ("Dist: %d")
+                        table.insert(infoParts, string.format('<font color="rgb(255, 60, 60)">' .. distFmt .. '</font>', dist))
                     end
                 end
-                if States.ShowDistance then
-                    local dist = myRoot and math.floor((myRoot.Position - rootPart.Position).Magnitude) or 0
-                    table.insert(infoParts, string.format('<font color="rgb(255, 60, 60)">Dist: %d</font>', dist))
-                end
+
                 if #infoParts > 0 then
                     table.insert(lines, table.concat(infoParts, " | "))
                 end
 
-                -- Linha 3: Bag Value (com fallback via InvJson)
-                if States.ShowBagValue then
+                -- Linha 3: Bag Value (apenas perto para não poluir)
+                if States.ShowBagValue and not compact and not minimal then
                     local bagVal = GetBagValue(player, char)
                     if bagVal and bagVal > 0 then
-                        table.insert(lines, string.format('<font color="rgb(255, 215, 0)">Bag: $%s</font>', CommaFormat(bagVal)))
+                        table.insert(lines, string.format('<font color="rgb(255, 215, 0)">Bag: %s</font>', FormatMoneyShort(bagVal)))
                     end
                 end
 
+                -- Aplica tamanho proporcional e fonte proporcional
+                local lineCount = #lines
+                local baseW = 230
+                local baseH = (lineCount == 1) and 22 or (lineCount == 2 and 42 or 62)
+
+                data.billboard.Size = UDim2.new(0, math.floor(baseW * scale), 0, math.floor(baseH * scale))
+                data.label.TextSize = math.clamp(math.floor(13 * scale), 7, 14)
                 data.label.Text = table.concat(lines, "\n")
             end
         end
