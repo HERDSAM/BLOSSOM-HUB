@@ -940,7 +940,6 @@ local function SetupESP(player, char)
     billboard.Size = UDim2.new(0, 230, 0, 52)
     billboard.AlwaysOnTop = true
     billboard.LightInfluence = 0
-    -- Fixo logo acima do topo do Highlight 3D (cabeça + 2.7 studs)
     billboard.StudsOffset = Vector3.new(0, 2.7, 0)
     billboard.MaxDistance = 1000
     billboard.Enabled = false
@@ -1055,12 +1054,10 @@ RunService.RenderStepped:Connect(function()
             if not data.billboard.Adornee or not data.billboard.Adornee.Parent then
                 data.billboard.Adornee = head or rootPart
             end
-            -- Mantém fixo exatamente acima do Highlight 3D
             data.billboard.StudsOffset = Vector3.new(0, 2.7, 0)
 
             data.billboard.Enabled = States.InfoESP and visible
             if States.InfoESP and visible then
-                -- Escala proporcional (horizonte fica menor, sem poluir)
                 local scale = 1
                 local compact = false
                 local minimal = false
@@ -1141,7 +1138,6 @@ RunService.RenderStepped:Connect(function()
                     end
                 end
 
-                -- Aplica tamanho proporcional e fonte proporcional
                 local lineCount = #lines
                 local baseW = 230
                 local baseH = (lineCount == 1) and 22 or (lineCount == 2 and 42 or 62)
@@ -1194,7 +1190,7 @@ RunService.RenderStepped:Connect(function()
 end)
 
 -- =====================================================================
--- HOOKS: SilentAim + NoRecoil
+-- HOOKS: SilentAim + NoRecoil (corrigido para SettingsJson / fireKick / ShotSeed)
 -- =====================================================================
 local RECOIL_PATTERNS = {"recoil", "spread", "kick", "camerashake", "camerabob", "shake"}
 local function IsRecoilKey(name)
@@ -1206,6 +1202,112 @@ local function IsRecoilKey(name)
     return false
 end
 
+-- 1) Força fireKick/viewShake = false no SettingsJson e módulos de configuração
+local NoRecoilModules = {}
+local NoRecoilScanned = false
+
+local function ScanNoRecoilModules()
+    if NoRecoilScanned then return end
+    NoRecoilScanned = true
+
+    local roots = {
+        LocalPlayer:FindFirstChild("PlayerScripts"),
+        game:GetService("ReplicatedStorage")
+    }
+    for _, root in ipairs(roots) do
+        if root then
+            for _, d in ipairs(root:GetDescendants()) do
+                if d:IsA("ModuleScript") then
+                    local ok, mod = pcall(require, d)
+                    if ok and type(mod) == "table" then
+                        if mod.fireKick ~= nil or mod.viewShake ~= nil or mod.recoil ~= nil or mod.spread ~= nil then
+                            table.insert(NoRecoilModules, mod)
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+local function ApplyNoRecoilSettings()
+    if not States.NoRecoil then return end
+
+    -- SettingsJson do LocalPlayer (onde ficam fireKick e viewShake)
+    local raw = LocalPlayer:GetAttribute("SettingsJson")
+    if type(raw) == "string" and raw ~= "" then
+        local ok, data = pcall(function() return HttpService:JSONDecode(raw) end)
+        if ok and type(data) == "table" then
+            local changed = false
+            if data.fireKick ~= false then data.fireKick = false; changed = true end
+            if data.viewShake ~= false then data.viewShake = false; changed = true end
+            if changed then
+                pcall(function()
+                    LocalPlayer:SetAttribute("SettingsJson", HttpService:JSONEncode(data))
+                end)
+            end
+        end
+    end
+
+    -- Módulos encontrados
+    if not NoRecoilScanned then ScanNoRecoilModules() end
+    for _, mod in ipairs(NoRecoilModules) do
+        pcall(function()
+            if mod.fireKick ~= nil then mod.fireKick = false end
+            if mod.viewShake ~= nil then mod.viewShake = false end
+            if type(mod.recoil) == "number" then mod.recoil = 0 end
+            if type(mod.spread) == "number" then mod.spread = 0 end
+        end)
+    end
+end
+
+task.spawn(function()
+    task.wait(1)
+    ApplyNoRecoilSettings()
+    while true do
+        task.wait(2)
+        if States.NoRecoil then
+            ApplyNoRecoilSettings()
+        end
+    end
+end)
+
+-- 2) Cancela kick vertical de câmera ao atirar (usando ShotSeed e botão de tiro)
+local lastPitch = nil
+local lastShotSeed = nil
+
+RunService.RenderStepped:Connect(function()
+    local pitch = math.asin(math.clamp(Camera.CFrame.LookVector.Y, -1, 1))
+
+    if States.NoRecoil then
+        local shotSeed = LocalPlayer:GetAttribute("ShotSeed")
+        local shotNow = false
+        if shotSeed ~= nil and shotSeed ~= lastShotSeed then
+            lastShotSeed = shotSeed
+            shotNow = true
+        end
+
+        local firing = UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton1)
+        local mouseDelta = UserInputService:GetMouseDelta()
+
+        -- Não interfere enquanto o Aimbot estiver segurando o RMB
+        local aiming = States.Aimbot and UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton2)
+
+        if lastPitch and not aiming and (shotNow or firing) then
+            local pitchDelta = pitch - lastPitch
+            if pitchDelta > 0.004 and mouseDelta.Y < 3 then
+                Camera.CFrame = Camera.CFrame * CFrame.Angles(-pitchDelta, 0, 0)
+                pitch = lastPitch
+            end
+        end
+    else
+        lastShotSeed = LocalPlayer:GetAttribute("ShotSeed")
+    end
+
+    lastPitch = pitch
+end)
+
+-- 3) Metamethod hooks: SilentAim + NoRecoil
 if hookmetamethod then
     pcall(function()
         local oldIndex
@@ -1226,6 +1328,7 @@ if hookmetamethod then
                 if type(orig) == "function" then
                     return function(inst, attrName)
                         if IsRecoilKey(attrName) then return 0 end
+                        if attrName == "ShotSeed" then return 1 end
                         return orig(inst, attrName)
                     end
                 end
@@ -1259,6 +1362,18 @@ if hookmetamethod then
                 local ok2, isHum = pcall(function() return self:IsA("Humanoid") end)
                 if ok2 and isHum then return end
             end
+
+            -- Cancela escrita de kick para cima diretamente em Camera.CFrame
+            if States.NoRecoil and self == Camera and key == "CFrame" then
+                local curPitch = math.asin(math.clamp(Camera.CFrame.LookVector.Y, -1, 1))
+                local newPitch = math.asin(math.clamp(value.LookVector.Y, -1, 1))
+                local deltaPitch = newPitch - curPitch
+                local mouseDelta = UserInputService:GetMouseDelta()
+                if deltaPitch > 0.005 and math.abs(mouseDelta.Y) < 4 then
+                    value = value * CFrame.Angles(-deltaPitch, 0, 0)
+                end
+            end
+
             return oldNewIndex(self, key, value)
         end)
     end)
