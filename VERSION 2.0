@@ -1,967 +1,99 @@
--- [[ SERVIÇOS ]]
-local Players = game:GetService("Players")
-local RunService = game:GetService("RunService")
-local TweenService = game:GetService("TweenService")
-local UserInputService = game:GetService("UserInputService")
-local HttpService = game:GetService("HttpService")
-local LocalPlayer = Players.LocalPlayer
-local Camera = workspace.CurrentCamera
-
--- [[ REMOVER UI ANTIGA ]]
-pcall(function()
-    local old = game.CoreGui:FindFirstChild("Blossom_Style_Hub")
-    if old then old:Destroy() end
-    local oldEsp = game.CoreGui:FindFirstChild("Blossom_ESP_Layer")
-    if oldEsp then oldEsp:Destroy() end
-end)
-
--- [[ ESTADOS ]]
-local States = {
-    Wallhack = false,
-    InfoESP = false,
-    Noclip = false,
-    SpeedHack = false,
-    SpeedValue = 32,
-    Aimbot = false,
-    SilentAim = false,
-    NoRecoil = false,
-    AntiAFK = false,
-    AimPart = "Head",
-    ShowHealth = true,
-    ShowArmor = true,
-    ShowDistance = true,
-    ShowBagValue = true,
-    ShowRoleTag = true,
-    ShowModAlert = true,
-    TargetNearestOnly = false,
-
-    -- Roxo forte
-    ESPColor = Color3.fromRGB(160, 0, 255),
-    AllyColor = Color3.fromRGB(160, 0, 255),
-    HighlightFillTransparency = 0.35,
-    HighlightOutlineTransparency = 0,
-
-    BgMain = Color3.fromRGB(12, 12, 17),
-    BgSidebar = Color3.fromRGB(13, 13, 18),
-    BgCard = Color3.fromRGB(20, 20, 28),
-    BgControl = Color3.fromRGB(14, 14, 20),
-    BorderColor = Color3.fromRGB(35, 35, 50),
-    Accent = Color3.fromRGB(142, 82, 255),
-    AccentDim = Color3.fromRGB(34, 27, 54),
-    TextWhite = Color3.fromRGB(242, 242, 250),
-    TextGray = Color3.fromRGB(132, 132, 158)
-}
-
--- [[ HELPERS VISUAIS ]]
-local function AddCorner(parent, radius)
-    local c = Instance.new("UICorner")
-    c.CornerRadius = UDim.new(0, radius)
-    c.Parent = parent
-    return c
-end
-
-local function AddStroke(parent, color, thickness, transparency)
-    local s = Instance.new("UIStroke")
-    s.Color = color or States.BorderColor
-    s.Thickness = thickness or 1
-    s.Transparency = transparency or 0
-    s.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
-    s.Parent = parent
-    return s
-end
-
-local function CreateCubeIcon(parent, color)
-    local holder = Instance.new("Frame")
-    holder.Size = UDim2.new(0, 18, 0, 18)
-    holder.BackgroundTransparency = 1
-    holder.Parent = parent
-
-    local function makeDiamond(pos, size, rot)
-        local f = Instance.new("Frame")
-        f.Size = UDim2.new(0, size, 0, size)
-        f.Position = pos
-        f.BackgroundColor3 = color or States.TextGray
-        f.BorderSizePixel = 0
-        f.Rotation = rot or 45
-        f.Parent = holder
-        AddCorner(f, 1)
-        return f
-    end
-
-    makeDiamond(UDim2.new(0, 5, 0, 0), 8, 45)
-    makeDiamond(UDim2.new(0, 1, 0, 5), 8, 45)
-    makeDiamond(UDim2.new(0, 9, 0, 5), 8, 45)
-    makeDiamond(UDim2.new(0, 5, 0, 9), 8, 45)
-    return holder
-end
-
-local ToggleRefs = {}
-local function SetState(key, value)
-    States[key] = value
-    if ToggleRefs[key] then ToggleRefs[key].apply(value) end
-end
-
-local function CommaFormat(n)
-    local formatted = tostring(math.floor(tonumber(n) or 0))
-    while true do
-        local k
-        formatted, k = formatted:gsub("^(-?%d+)(%d%d%d)", "%1,%2")
-        if k == 0 then break end
-    end
-    return formatted
-end
-
 -- =====================================================================
--- TABELA DE PREÇOS DINÂMICA (para calcular BagValue via InvJson)
--- =====================================================================
-local ItemPrices = nil
-
-local function ExtractPrice(val)
-    if type(val) == "number" then return val end
-    if type(val) == "table" then
-        return tonumber(val.value or val.price or val.worth or val.cost or val.sell or 0) or 0
-    end
-    return 0
-end
-
-local function FindPriceTable()
-    if ItemPrices then return ItemPrices end
-    local known = {"injector_1", "armor_assault", "stinger7_mk2", "painting_2", "watch_nurdan"}
-
-    local function checkTable(t)
-        if type(t) ~= "table" then return false end
-        for _, id in ipairs(known) do
-            if t[id] ~= nil then return true end
-        end
-        return false
-    end
-
-    local ok, result = pcall(function()
-        for _, desc in ipairs(game:GetService("ReplicatedStorage"):GetDescendants()) do
-            if desc:IsA("ModuleScript") then
-                local ok2, mod = pcall(require, desc)
-                if ok2 and checkTable(mod) then
-                    return mod
-                end
-            end
-        end
-        if checkTable(shared) then return shared end
-        if checkTable(_G) then return _G end
-        return nil
-    end)
-
-    if ok and result then
-        ItemPrices = result
-        print("[Blossom] Tabela de preços encontrada automaticamente!")
-    end
-    return ItemPrices
-end
-
-local function GetItemPrice(id)
-    if not ItemPrices then FindPriceTable() end
-    if not ItemPrices or type(id) ~= "string" then return 0 end
-    return ExtractPrice(ItemPrices[id])
-end
-
-local function SumInvJsonValue(jsonStr)
-    if type(jsonStr) ~= "string" or jsonStr == "" then return nil end
-    local ok, data = pcall(function()
-        return HttpService:JSONDecode(jsonStr)
-    end)
-    if not ok or type(data) ~= "table" then return nil end
-
-    local total = 0
-    local function walk(node)
-        if type(node) ~= "table" then return end
-        if type(node.id) == "string" then
-            local price = GetItemPrice(node.id)
-            local qty = tonumber(node.q) or 1
-            total = total + price * qty
-            return
-        end
-        for k, v in pairs(node) do
-            if k ~= "id" and type(v) == "string" then
-                local price = GetItemPrice(v)
-                if price > 0 then
-                    total = total + price
-                end
-            elseif type(v) == "table" then
-                walk(v)
-            end
-        end
-    end
-    walk(data)
-    return total
-end
-
-local function GetBagValue(player, char)
-    -- 1) Tenta atributos diretos (player / character)
-    local v = player:GetAttribute("BagValue")
-    if type(v) == "number" and v > 0 then return v end
-
-    v = char:GetAttribute("BagValue")
-    if type(v) == "number" and v > 0 then return v end
-
-    -- 2) ValueObjects
-    local obj = player:FindFirstChild("BagValue") or char:FindFirstChild("BagValue")
-    if obj and (obj:IsA("IntValue") or obj:IsA("NumberValue")) and obj.Value > 0 then
-        return obj.Value
-    end
-
-    -- 3) Fallback: calcula pelo InvJson
-    local invJson = player:GetAttribute("InvJson") or char:GetAttribute("InvJson")
-    if type(invJson) == "string" then
-        local calc = SumInvJsonValue(invJson)
-        if calc and calc > 0 then return calc end
-    end
-
-    return 0
-end
-
--- [[ INTERFACE ]]
-local ScreenGui = Instance.new("ScreenGui")
-ScreenGui.Name = "Blossom_Style_Hub"
-ScreenGui.Parent = game.CoreGui
-ScreenGui.ResetOnSpawn = false
-ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
-ScreenGui.DisplayOrder = 20
-
-local viewport = workspace.CurrentCamera.ViewportSize
-local frameW = math.min(840, math.floor(viewport.X * 0.92))
-local frameH = math.min(530, math.floor(viewport.Y * 0.92))
-
-local MainFrame = Instance.new("Frame")
-MainFrame.Name = "MainFrame"
-MainFrame.Parent = ScreenGui
-MainFrame.BackgroundColor3 = States.BgMain
-MainFrame.BorderSizePixel = 0
-MainFrame.Position = UDim2.new(0.5, -frameW / 2, 0.5, -frameH / 2)
-MainFrame.Size = UDim2.new(0, frameW, 0, frameH)
-MainFrame.Active = true
-AddCorner(MainFrame, 12)
-AddStroke(MainFrame, States.BorderColor, 1.5)
-
-local SideBar = Instance.new("Frame")
-SideBar.Name = "SideBar"
-SideBar.Parent = MainFrame
-SideBar.BackgroundColor3 = States.BgSidebar
-SideBar.Size = UDim2.new(0, 215, 1, 0)
-SideBar.BorderSizePixel = 0
-AddCorner(SideBar, 12)
-
-local LogoFrame = Instance.new("Frame")
-LogoFrame.Parent = SideBar
-LogoFrame.BackgroundTransparency = 1
-LogoFrame.Position = UDim2.new(0, 16, 0, 18)
-LogoFrame.Size = UDim2.new(1, -32, 0, 38)
-
-local LogoIcon = Instance.new("Frame")
-LogoIcon.Parent = LogoFrame
-LogoIcon.Size = UDim2.new(0, 30, 0, 30)
-LogoIcon.Position = UDim2.new(0, 0, 0.5, -15)
-LogoIcon.BackgroundColor3 = States.Accent
-LogoIcon.BorderSizePixel = 0
-AddCorner(LogoIcon, 15)
-
-local LogoText = Instance.new("TextLabel")
-LogoText.Parent = LogoFrame
-LogoText.BackgroundTransparency = 1
-LogoText.Position = UDim2.new(0, 40, 0, 0)
-LogoText.Size = UDim2.new(1, -40, 1, 0)
-LogoText.Text = "Blossom"
-LogoText.TextColor3 = States.TextWhite
-LogoText.Font = Enum.Font.GothamBold
-LogoText.TextSize = 20
-LogoText.TextXAlignment = Enum.TextXAlignment.Left
-
-local NavScroll = Instance.new("ScrollingFrame")
-NavScroll.Parent = SideBar
-NavScroll.BackgroundTransparency = 1
-NavScroll.Position = UDim2.new(0, 10, 0, 68)
-NavScroll.Size = UDim2.new(1, -20, 1, -78)
-NavScroll.BorderSizePixel = 0
-NavScroll.ScrollBarThickness = 0
-NavScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
-NavScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
-
-local NavLayout = Instance.new("UIListLayout")
-NavLayout.Parent = NavScroll
-NavLayout.SortOrder = Enum.SortOrder.LayoutOrder
-NavLayout.Padding = UDim.new(0, 6)
-
-local ContentFrame = Instance.new("Frame")
-ContentFrame.Name = "ContentFrame"
-ContentFrame.Parent = MainFrame
-ContentFrame.BackgroundTransparency = 1
-ContentFrame.Position = UDim2.new(0, 225, 0, 12)
-ContentFrame.Size = UDim2.new(1, -240, 1, -24)
-
-local Pages = {}
-local function CreateTwoColumnPage(pageName)
-    local page = Instance.new("Frame")
-    page.Name = pageName
-    page.Parent = ContentFrame
-    page.BackgroundTransparency = 1
-    page.Size = UDim2.new(1, 0, 1, 0)
-    page.Visible = false
-
-    local grid = Instance.new("Frame")
-    grid.Parent = page
-    grid.BackgroundTransparency = 1
-    grid.Size = UDim2.new(1, 0, 1, 0)
-
-    local colLeft = Instance.new("ScrollingFrame")
-    colLeft.Parent = grid
-    colLeft.BackgroundTransparency = 1
-    colLeft.Size = UDim2.new(0.4, 0, 1, 0)
-    colLeft.BorderSizePixel = 0
-    colLeft.ScrollBarThickness = 0
-    colLeft.AutomaticCanvasSize = Enum.AutomaticSize.Y
-    colLeft.CanvasSize = UDim2.new(0, 0, 0, 0)
-
-    local listLeft = Instance.new("UIListLayout")
-    listLeft.Parent = colLeft
-    listLeft.SortOrder = Enum.SortOrder.LayoutOrder
-    listLeft.Padding = UDim.new(0, 10)
-
-    local colRight = Instance.new("ScrollingFrame")
-    colRight.Parent = grid
-    colRight.BackgroundTransparency = 1
-    colRight.Position = UDim2.new(0.51, 0, 0, 0)
-    colRight.Size = UDim2.new(0.49, 0, 1, 0)
-    colRight.BorderSizePixel = 0
-    colRight.ScrollBarThickness = 0
-    colRight.AutomaticCanvasSize = Enum.AutomaticSize.Y
-    colRight.CanvasSize = UDim2.new(0, 0, 0, 0)
-
-    local listRight = Instance.new("UIListLayout")
-    listRight.Parent = colRight
-    listRight.SortOrder = Enum.SortOrder.LayoutOrder
-    listRight.Padding = UDim.new(0, 10)
-
-    Pages[pageName] = page
-    return colLeft, colRight, listLeft, listRight
-end
-
-local LeftCol, RightCol, LeftLayout, RightLayout = CreateTwoColumnPage("ESP & Visuals")
-local CombatLeft, CombatRight, CombatLeftLayout, CombatRightLayout = CreateTwoColumnPage("Combat")
-
-local function CreateGroupHeader(parent, title, order)
-    local header = Instance.new("Frame")
-    header.Parent = parent
-    header.BackgroundTransparency = 1
-    header.Size = UDim2.new(1, 0, 0, 22)
-    header.LayoutOrder = order
-
-    local icon = CreateCubeIcon(header, States.TextGray)
-    icon.Position = UDim2.new(0, 2, 0.5, -9)
-
-    local lbl = Instance.new("TextLabel")
-    lbl.Parent = header
-    lbl.BackgroundTransparency = 1
-    lbl.Position = UDim2.new(0, 26, 0, 0)
-    lbl.Size = UDim2.new(1, -26, 1, 0)
-    lbl.Text = title
-    lbl.TextColor3 = States.TextGray
-    lbl.Font = Enum.Font.GothamMedium
-    lbl.TextSize = 13
-    lbl.TextXAlignment = Enum.TextXAlignment.Left
-end
-
-local function CreateCard(parent, order)
-    local card = Instance.new("Frame")
-    card.Parent = parent
-    card.BackgroundColor3 = States.BgCard
-    card.BorderSizePixel = 0
-    card.Size = UDim2.new(1, 0, 0, 0)
-    card.AutomaticSize = Enum.AutomaticSize.Y
-    card.LayoutOrder = order
-    AddCorner(card, 10)
-    AddStroke(card, States.BorderColor, 1)
-
-    local layout = Instance.new("UIListLayout")
-    layout.Parent = card
-    layout.SortOrder = Enum.SortOrder.LayoutOrder
-    layout.Padding = UDim.new(0, 8)
-    layout.HorizontalAlignment = Enum.HorizontalAlignment.Center
-
-    local pad = Instance.new("UIPadding")
-    pad.Parent = card
-    pad.PaddingTop = UDim.new(0, 12)
-    pad.PaddingBottom = UDim.new(0, 12)
-    pad.PaddingLeft = UDim.new(0, 12)
-    pad.PaddingRight = UDim.new(0, 12)
-
-    return card
-end
-
-local function CreateBlossomToggle(parent, labelText, stateKey, order, callback)
-    local row = Instance.new("Frame")
-    row.Parent = parent
-    row.BackgroundTransparency = 1
-    row.Size = UDim2.new(1, 0, 0, 28)
-    row.LayoutOrder = order
-
-    local label = Instance.new("TextLabel")
-    label.Parent = row
-    label.BackgroundTransparency = 1
-    label.Size = UDim2.new(1, -50, 1, 0)
-    label.Text = labelText
-    label.TextColor3 = States[stateKey] and States.TextWhite or States.TextGray
-    label.Font = Enum.Font.GothamMedium
-    label.TextSize = 13
-    label.TextXAlignment = Enum.TextXAlignment.Left
-
-    local pill = Instance.new("TextButton")
-    pill.Parent = row
-    pill.AnchorPoint = Vector2.new(1, 0.5)
-    pill.Position = UDim2.new(1, 0, 0.5, 0)
-    pill.Size = UDim2.new(0, 42, 0, 22)
-    pill.BackgroundColor3 = States[stateKey] and States.Accent or States.BgControl
-    pill.Text = ""
-    pill.AutoButtonColor = false
-    pill.BorderSizePixel = 0
-    AddCorner(pill, 12)
-    local pillStroke = AddStroke(pill, States[stateKey] and States.Accent or Color3.fromRGB(55, 55, 78), 1)
-
-    local knob = Instance.new("Frame")
-    knob.Parent = pill
-    knob.Size = UDim2.new(0, 16, 0, 16)
-    knob.Position = States[stateKey] and UDim2.new(1, -19, 0.5, -8) or UDim2.new(0, 3, 0.5, -8)
-    knob.BackgroundColor3 = States[stateKey] and Color3.fromRGB(255, 255, 255) or Color3.fromRGB(130, 130, 155)
-    knob.BorderSizePixel = 0
-    AddCorner(knob, 10)
-
-    local function apply(on)
-        label.TextColor3 = on and States.TextWhite or States.TextGray
-        pill.BackgroundColor3 = on and States.Accent or States.BgControl
-        pillStroke.Color = on and States.Accent or Color3.fromRGB(55, 55, 78)
-        knob.BackgroundColor3 = on and Color3.fromRGB(255, 255, 255) or Color3.fromRGB(130, 130, 155)
-        TweenService:Create(knob, TweenInfo.new(0.15), {
-            Position = on and UDim2.new(1, -19, 0.5, -8) or UDim2.new(0, 3, 0.5, -8)
-        }):Play()
-    end
-
-    ToggleRefs[stateKey] = { apply = apply, button = pill }
-
-    pill.MouseButton1Click:Connect(function()
-        local newVal = not States[stateKey]
-        States[stateKey] = newVal
-        apply(newVal)
-        if callback then callback(newVal) end
-    end)
-
-    return row
-end
-
-local function CreateBlossomDropdown(parent, labelText, options, currentValue, order, callback)
-    local holder = Instance.new("Frame")
-    holder.Parent = parent
-    holder.BackgroundTransparency = 1
-    holder.Size = UDim2.new(1, 0, 0, 56)
-    holder.LayoutOrder = order
-
-    local topLabel = Instance.new("TextLabel")
-    topLabel.Parent = holder
-    topLabel.BackgroundTransparency = 1
-    topLabel.Size = UDim2.new(1, 0, 0, 22)
-    topLabel.Text = labelText
-    topLabel.TextColor3 = States.TextWhite
-    topLabel.Font = Enum.Font.GothamMedium
-    topLabel.TextSize = 13
-    topLabel.TextXAlignment = Enum.TextXAlignment.Left
-
-    local box = Instance.new("TextButton")
-    box.Parent = holder
-    box.Position = UDim2.new(0, 0, 0, 26)
-    box.Size = UDim2.new(1, 0, 0, 30)
-    box.BackgroundColor3 = States.BgControl
-    box.Text = ""
-    box.AutoButtonColor = false
-    box.BorderSizePixel = 0
-    AddCorner(box, 6)
-    AddStroke(box, States.BorderColor, 1)
-
-    local valLabel = Instance.new("TextLabel")
-    valLabel.Parent = box
-    valLabel.BackgroundTransparency = 1
-    valLabel.Position = UDim2.new(0, 10, 0, 0)
-    valLabel.Size = UDim2.new(1, -40, 1, 0)
-    valLabel.Text = currentValue or options[1]
-    valLabel.TextColor3 = States.TextGray
-    valLabel.Font = Enum.Font.GothamMedium
-    valLabel.TextSize = 13
-    valLabel.TextXAlignment = Enum.TextXAlignment.Left
-
-    local gridIcon = Instance.new("Frame")
-    gridIcon.Parent = box
-    gridIcon.AnchorPoint = Vector2.new(1, 0.5)
-    gridIcon.Position = UDim2.new(1, -10, 0.5, 0)
-    gridIcon.Size = UDim2.new(0, 12, 0, 12)
-    gridIcon.BackgroundTransparency = 1
-
-    for i = 1, 4 do
-        local cell = Instance.new("Frame")
-        cell.Parent = gridIcon
-        cell.Size = UDim2.new(0, 5, 0, 5)
-        cell.BackgroundColor3 = States.TextGray
-        cell.BorderSizePixel = 0
-        AddCorner(cell, 1)
-        cell.Position = UDim2.new((i % 2 == 1) and 0 or 0.55, 0, (i <= 2) and 0 or 0.55, 0)
-    end
-
-    local index = 1
-    for i, v in ipairs(options) do
-        if v == currentValue then index = i; break end
-    end
-
-    box.MouseButton1Click:Connect(function()
-        index = (index % #options) + 1
-        valLabel.Text = options[index]
-        if callback then callback(options[index]) end
-    end)
-
-    return holder
-end
-
-local function CreateBlossomColorInput(parent, labelText, order, callback)
-    local holder = Instance.new("Frame")
-    holder.Parent = parent
-    holder.BackgroundTransparency = 1
-    holder.Size = UDim2.new(1, 0, 0, 56)
-    holder.LayoutOrder = order
-
-    local topLabel = Instance.new("TextLabel")
-    topLabel.Parent = holder
-    topLabel.BackgroundTransparency = 1
-    topLabel.Size = UDim2.new(1, 0, 0, 22)
-    topLabel.Text = labelText
-    topLabel.TextColor3 = States.TextWhite
-    topLabel.Font = Enum.Font.GothamMedium
-    topLabel.TextSize = 13
-    topLabel.TextXAlignment = Enum.TextXAlignment.Left
-
-    local c = States.ESPColor
-    local defaultText = string.format("%d, %d, %d",
-        math.floor(c.R * 255), math.floor(c.G * 255), math.floor(c.B * 255))
-
-    local box = Instance.new("TextBox")
-    box.Parent = holder
-    box.Position = UDim2.new(0, 0, 0, 26)
-    box.Size = UDim2.new(1, 0, 0, 30)
-    box.BackgroundColor3 = States.BgControl
-    box.Text = defaultText
-    box.TextColor3 = States.TextGray
-    box.Font = Enum.Font.GothamMedium
-    box.TextSize = 13
-    box.TextXAlignment = Enum.TextXAlignment.Left
-    box.ClearTextOnFocus = false
-    box.BorderSizePixel = 0
-    AddCorner(box, 6)
-    AddStroke(box, States.BorderColor, 1)
-
-    box.FocusLost:Connect(function(enter)
-        if enter then
-            local r, g, b = box.Text:match("(%d+),%s*(%d+),%s*(%d+)")
-            if r and g and b then
-                local newColor = Color3.fromRGB(tonumber(r), tonumber(g), tonumber(b))
-                States.ESPColor = newColor
-                States.AllyColor = newColor
-                if callback then callback(newColor) end
-            end
-        end
-    end)
-
-    return holder
-end
-
--- =====================================================================
--- MONTAGEM DAS PÁGINAS
--- =====================================================================
-CreateGroupHeader(LeftCol, "ESP Core", 1)
-local espCard = CreateCard(LeftCol, 2)
-CreateBlossomToggle(espCard, "Wallhack (3D Highlight)", "Wallhack", 1)
-CreateBlossomToggle(espCard, "Player Info (Name / HP / Armor / Dist)", "InfoESP", 3)
-
-CreateGroupHeader(LeftCol, "Appearance", 3)
-local appearCard = CreateCard(LeftCol, 4)
-CreateBlossomColorInput(appearCard, "ESP Color (R,G,B)", 1)
-CreateBlossomToggle(appearCard, "Show Health in ESP", "ShowHealth", 2)
-CreateBlossomToggle(appearCard, "Show Armor in ESP", "ShowArmor", 3)
-CreateBlossomToggle(appearCard, "Show Distance in ESP", "ShowDistance", 4)
-CreateBlossomToggle(appearCard, "Show Bag Value in ESP", "ShowBagValue", 5)
-CreateBlossomToggle(appearCard, "Show Role Tag (Bandido/Civil/Cop)", "ShowRoleTag", 6)
-CreateBlossomToggle(appearCard, "Show Moderator Alert", "ShowModAlert", 7)
-
-CreateGroupHeader(RightCol, "Movement", 1)
-local moveCard = CreateCard(RightCol, 2)
-CreateBlossomToggle(moveCard, "Noclip", "Noclip", 1)
-CreateBlossomToggle(moveCard, "Speed Hack", "SpeedHack", 2, function(on)
-    if _G.BlossomUpdateSpeed then _G.BlossomUpdateSpeed() end
-end)
-
-CreateGroupHeader(RightCol, "Filters", 3)
-local filterCard = CreateCard(RightCol, 4)
-CreateBlossomDropdown(filterCard, "Target Filter", {"All Players", "Nearest Only"}, "All Players", 1, function(val)
-    States.TargetNearestOnly = (val == "Nearest Only")
-end)
-
-CreateGroupHeader(RightCol, "Quick Actions", 5)
-local quickCard = CreateCard(RightCol, 6)
-CreateBlossomToggle(quickCard, "Enable All ESP", "MasterESP", 1, function(on)
-    SetState("Wallhack", on)
-    SetState("InfoESP", on)
-end)
-
-CreateGroupHeader(CombatLeft, "Aimbot Settings", 1)
-local aimCard = CreateCard(CombatLeft, 2)
-CreateBlossomToggle(aimCard, "Enable Aimbot", "Aimbot", 1)
-CreateBlossomToggle(aimCard, "Enable Silent Aim", "SilentAim", 2)
-CreateBlossomDropdown(aimCard, "Target Part", {"Head", "HumanoidRootPart"}, "Head", 3, function(val)
-    States.AimPart = val
-end)
-
-CreateGroupHeader(CombatRight, "Combat Extras", 1)
-local combatExtraCard = CreateCard(CombatRight, 2)
-CreateBlossomToggle(combatExtraCard, "No Recoil", "NoRecoil", 1)
-CreateBlossomToggle(combatExtraCard, "Anti-AFK", "AntiAFK", 2)
-
--- =====================================================================
--- NAVEGAÇÃO LATERAL
--- =====================================================================
-local navItems = {
-    {Name = "Info And Status", Page = nil},
-    {Name = "ESP & Visuals", Page = "ESP & Visuals", Active = true},
-    {Name = "Combat", Page = "Combat"},
-    {Name = "Player & Misc", Page = nil},
-    {Name = "Settings", Page = nil},
-}
-
-local function CreateSideButton(item, order)
-    local btn = Instance.new("TextButton")
-    btn.Parent = NavScroll
-    btn.Size = UDim2.new(1, 0, 0, 38)
-    btn.BackgroundColor3 = item.Active and States.AccentDim or Color3.fromRGB(13, 13, 18)
-    btn.BorderSizePixel = 0
-    btn.Text = ""
-    btn.AutoButtonColor = false
-    btn.LayoutOrder = order
-    AddCorner(btn, 8)
-    if item.Active then AddStroke(btn, States.Accent, 1, 0.4) end
-
-    local icon = CreateCubeIcon(btn, item.Active and States.TextWhite or States.TextGray)
-    icon.Position = UDim2.new(0, 10, 0.5, -9)
-
-    local lbl = Instance.new("TextLabel")
-    lbl.Parent = btn
-    lbl.BackgroundTransparency = 1
-    lbl.Position = UDim2.new(0, 38, 0, 0)
-    lbl.Size = UDim2.new(1, -44, 1, 0)
-    lbl.Text = item.Name
-    lbl.TextColor3 = item.Active and States.TextWhite or States.TextGray
-    lbl.Font = item.Active and Enum.Font.GothamBold or Enum.Font.GothamMedium
-    lbl.TextSize = 13
-    lbl.TextXAlignment = Enum.TextXAlignment.Left
-
-    btn.MouseButton1Click:Connect(function()
-        for _, p in pairs(Pages) do p.Visible = false end
-        if item.Page and Pages[item.Page] then
-            Pages[item.Page].Visible = true
-        elseif Pages["ESP & Visuals"] then
-            Pages["ESP & Visuals"].Visible = true
-        end
-    end)
-
-    return btn
-end
-
-for i, item in ipairs(navItems) do CreateSideButton(item, i) end
-
-local catLabel = Instance.new("TextLabel")
-catLabel.Parent = NavScroll
-catLabel.BackgroundTransparency = 1
-catLabel.Size = UDim2.new(1, 0, 0, 26)
-catLabel.Text = "Combat & Extra"
-catLabel.TextColor3 = States.TextGray
-catLabel.Font = Enum.Font.GothamMedium
-catLabel.TextSize = 11
-catLabel.TextXAlignment = Enum.TextXAlignment.Left
-catLabel.LayoutOrder = 10
-
-local extraItems = {"Distance Radar", "Box ESP", "About"}
-for i, name in ipairs(extraItems) do
-    local btn = Instance.new("TextButton")
-    btn.Parent = NavScroll
-    btn.Size = UDim2.new(1, 0, 0, 38)
-    btn.BackgroundColor3 = Color3.fromRGB(13, 13, 18)
-    btn.BorderSizePixel = 0
-    btn.Text = ""
-    btn.AutoButtonColor = false
-    btn.LayoutOrder = 10 + i
-
-    local icon = CreateCubeIcon(btn, States.TextGray)
-    icon.Position = UDim2.new(0, 10, 0.5, -9)
-
-    local lbl = Instance.new("TextLabel")
-    lbl.Parent = btn
-    lbl.BackgroundTransparency = 1
-    lbl.Position = UDim2.new(0, 38, 0, 0)
-    lbl.Size = UDim2.new(1, -44, 1, 0)
-    lbl.Text = name
-    lbl.TextColor3 = States.TextGray
-    lbl.Font = Enum.Font.GothamMedium
-    lbl.TextSize = 13
-    lbl.TextXAlignment = Enum.TextXAlignment.Left
-end
-
-Pages["ESP & Visuals"].Visible = true
-
--- =====================================================================
--- MINIMIZAR / RESTAURAR
--- =====================================================================
-local MinimizeBtn = Instance.new("TextButton")
-MinimizeBtn.Name = "MinimizeBtn"
-MinimizeBtn.Parent = MainFrame
-MinimizeBtn.AnchorPoint = Vector2.new(1, 0)
-MinimizeBtn.Position = UDim2.new(1, -12, 0, 12)
-MinimizeBtn.Size = UDim2.new(0, 26, 0, 26)
-MinimizeBtn.BackgroundColor3 = Color3.fromRGB(30, 30, 42)
-MinimizeBtn.Text = "–"
-MinimizeBtn.TextColor3 = States.TextGray
-MinimizeBtn.Font = Enum.Font.GothamBold
-MinimizeBtn.TextSize = 18
-MinimizeBtn.AutoButtonColor = false
-MinimizeBtn.BorderSizePixel = 0
-MinimizeBtn.Active = true
-MinimizeBtn.ZIndex = 1000
-AddCorner(MinimizeBtn, 6)
-AddStroke(MinimizeBtn, States.BorderColor, 1)
-
-MinimizeBtn.MouseEnter:Connect(function()
-    TweenService:Create(MinimizeBtn, TweenInfo.new(0.12), {
-        BackgroundColor3 = States.AccentDim,
-        TextColor3 = States.TextWhite
-    }):Play()
-end)
-MinimizeBtn.MouseLeave:Connect(function()
-    TweenService:Create(MinimizeBtn, TweenInfo.new(0.12), {
-        BackgroundColor3 = Color3.fromRGB(30, 30, 42),
-        TextColor3 = States.TextGray
-    }):Play()
-end)
-
-local RestoreBtn = Instance.new("TextButton")
-RestoreBtn.Name = "RestoreBtn"
-RestoreBtn.Parent = ScreenGui
-RestoreBtn.Size = UDim2.new(0, 48, 0, 48)
-RestoreBtn.Position = UDim2.new(0.5, -24, 0, 20)
-RestoreBtn.BackgroundColor3 = States.Accent
-RestoreBtn.Text = ""
-RestoreBtn.AutoButtonColor = false
-RestoreBtn.BorderSizePixel = 0
-RestoreBtn.Visible = false
-RestoreBtn.Active = true
-RestoreBtn.ZIndex = 1000
-AddCorner(RestoreBtn, 24)
-AddStroke(RestoreBtn, Color3.fromRGB(190, 150, 255), 1.5)
-
-local RestoreIcon = Instance.new("TextLabel")
-RestoreIcon.Parent = RestoreBtn
-RestoreIcon.BackgroundTransparency = 1
-RestoreIcon.Size = UDim2.new(1, 0, 1, 0)
-RestoreIcon.Text = "B"
-RestoreIcon.TextColor3 = Color3.fromRGB(255, 255, 255)
-RestoreIcon.Font = Enum.Font.GothamBold
-RestoreIcon.TextSize = 22
-RestoreIcon.ZIndex = 1001
-RestoreIcon.Active = false
-
-local function SetMinimized(state)
-    MainFrame.Visible = not state
-    RestoreBtn.Visible = state
-end
-
-MinimizeBtn.MouseButton1Click:Connect(function() SetMinimized(true) end)
-RestoreBtn.MouseButton1Click:Connect(function() SetMinimized(false) end)
-
-UserInputService.InputBegan:Connect(function(input, processed)
-    if not processed and input.KeyCode == Enum.KeyCode.Insert then
-        SetMinimized(MainFrame.Visible)
-    end
-end)
-
--- =====================================================================
--- DRAG DO HUB
--- =====================================================================
-local dragging, dragInput, dragStart, startPos
-LogoFrame.Active = true
-LogoText.Active = true
-
-LogoFrame.InputBegan:Connect(function(input)
-    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-        dragging = true
-        dragStart = input.Position
-        startPos = MainFrame.Position
-        input.Changed:Connect(function()
-            if input.UserInputState == Enum.UserInputState.End then
-                dragging = false
-            end
-        end)
-    end
-end)
-
-LogoFrame.InputChanged:Connect(function(input)
-    if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
-        dragInput = input
-    end
-end)
-
-UserInputService.InputChanged:Connect(function(input)
-    if input == dragInput and dragging then
-        local delta = input.Position - dragStart
-        MainFrame.Position = UDim2.new(
-            startPos.X.Scale, startPos.X.Offset + delta.X,
-            startPos.Y.Scale, startPos.Y.Offset + delta.Y
-        )
-    end
-end)
-
--- =====================================================================
--- ESP 3D
+-- ESP 2D (OTIMIZADO - BOX ESP)
 -- =====================================================================
 local ESPData = {}
+local ESP_Layer = Instance.new("ScreenGui")
+ESP_Layer.Name = "Blossom_ESP_Layer"
+ESP_Layer.Parent = game.CoreGui
+ESP_Layer.IgnoreGuiInset = true
+ESP_Layer.DisplayOrder = 10
 
-local function GetArmorInfo(char, player)
-    local armor = char:GetAttribute("Armor")
-    if type(armor) ~= "number" then armor = player:GetAttribute("Armor") end
-    local armorMax = char:GetAttribute("ArmorMax")
-    if type(armorMax) ~= "number" then armorMax = player:GetAttribute("ArmorMax") end
-    if type(armor) ~= "number" then armor = 0 end
-    if type(armorMax) ~= "number" then armorMax = 0 end
-    return armor, armorMax
-end
+local function CreateBox()
+    local box = Instance.new("Frame")
+    box.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
+    box.BackgroundTransparency = 1
+    box.BorderSizePixel = 0
+    box.Visible = false
+    box.Parent = ESP_Layer
 
-local function GetRoleTag(player)
-    local role = player:GetAttribute("Role")
-    if type(role) ~= "string" or role == "" then return nil, nil end
-    local low = role:lower()
-    if low == "criminal" or low == "bandido" then
-        return "[BANDIDO]", "rgb(255, 60, 60)"
-    elseif low == "cop" or low == "police" or low == "officer" then
-        return "[COP]", "rgb(60, 150, 255)"
-    elseif low == "civilian" or low == "civil" or low == "citizen" then
-        return "[CIVIL]", "rgb(200, 200, 200)"
-    else
-        return "[" .. string.upper(role) .. "]", "rgb(200, 200, 200)"
-    end
-end
+    local stroke = Instance.new("UIStroke")
+    stroke.Thickness = 1.5
+    stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+    stroke.Parent = box
 
-local function RemoveESP(player)
-    local data = ESPData[player]
-    if not data then return end
-    if data.highlight and data.highlight.Parent then data.highlight:Destroy() end
-    if data.billboard and data.billboard.Parent then data.billboard:Destroy() end
-    ESPData[player] = nil
-end
+    local label = Instance.new("TextLabel")
+    label.Size = UDim2.new(1, 0, 0, 20)
+    label.Position = UDim2.new(0, 0, 0, -22)
+    label.BackgroundTransparency = 1
+    label.Font = Enum.Font.GothamBold
+    label.TextSize = 13
+    label.RichText = true
+    label.TextColor3 = Color3.fromRGB(255, 255, 255)
+    label.TextStrokeTransparency = 0.4
+    label.TextYAlignment = Enum.TextYAlignment.Bottom
+    label.Visible = false
+    label.Parent = box
 
-local function WaitForCharacter(char, timeout)
-    timeout = timeout or 15
-    local t = 0
-    while t < timeout do
-        if not char or not char:IsDescendantOf(workspace) then return false end
-        if char:FindFirstChildOfClass("Humanoid")
-           and char:FindFirstChild("HumanoidRootPart")
-           and char:FindFirstChild("Head") then
-            return true
-        end
-        task.wait(0.1)
-        t = t + 0.1
-    end
-    return char and char:IsDescendantOf(workspace)
+    return {box = box, stroke = stroke, label = label}
 end
 
 local function SetupESP(player, char)
     if player == LocalPlayer then return end
-    if not char or not char:IsDescendantOf(workspace) then return end
+    if not char then return end
 
-    RemoveESP(player)
+    if ESPData[player] then
+        ESPData[player].visuals.box.Parent:Destroy() -- Remove a box antiga
+    end
 
-    local h = Instance.new("Highlight")
-    h.Name = "ESP_Highlight"
-    h.Adornee = char
-    h.FillColor = States.ESPColor
-    h.OutlineColor = States.ESPColor
-    h.FillTransparency = States.HighlightFillTransparency
-    h.OutlineTransparency = States.HighlightOutlineTransparency
-    h.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
-    h.Enabled = false
-    h.Parent = char
-
-    local billboard = Instance.new("BillboardGui")
-    billboard.Name = "ESP_Info"
-    billboard.Size = UDim2.new(0, 320, 0, 86)
-    billboard.AlwaysOnTop = true
-    billboard.StudsOffset = Vector3.new(0, 3.0, 0)
-    billboard.Enabled = false
-    billboard.Parent = char
-
-    local label = Instance.new("TextLabel")
-    label.Name = "InfoLabel"
-    label.Size = UDim2.new(1, 0, 1, 0)
-    label.BackgroundTransparency = 1
-    label.Font = Enum.Font.GothamBold
-    label.TextSize = 13
-    label.TextStrokeTransparency = 0.4
-    label.RichText = true
-    label.TextYAlignment = Enum.TextYAlignment.Bottom
-    label.TextColor3 = Color3.fromRGB(255, 255, 255)
-    label.Parent = billboard
-
-    local data = {
+    local visuals = CreateBox()
+    ESPData[player] = {
         char = char,
-        highlight = h,
-        billboard = billboard,
-        label = label,
+        visuals = visuals
     }
-    ESPData[player] = data
-
-    task.spawn(function()
-        local ok = WaitForCharacter(char, 15)
-        if not ok or not char:IsDescendantOf(workspace) then return end
-        if ESPData[player] ~= data then return end
-        billboard.Adornee = char:FindFirstChild("Head") or char:FindFirstChild("HumanoidRootPart")
-    end)
 end
 
+local function RemoveESP(player)
+    if ESPData[player] then
+        ESPData[player].visuals.box:Destroy()
+        ESPData[player] = nil
+    end
+end
+
+-- Detecção compatível com StreamingEnabled
 local function HookPlayer(player)
     if player == LocalPlayer then return end
-    local function handleChar(char)
-        task.spawn(function()
-            if char then SetupESP(player, char) end
-        end)
-    end
-    if player.Character then handleChar(player.Character) end
-    player.CharacterAdded:Connect(handleChar)
+    player.CharacterAdded:Connect(function(char) SetupESP(player, char) end)
+    if player.Character then SetupESP(player, player.Character) end
 end
+
+task.spawn(function()
+    while task.wait(2) do
+        for _, player in ipairs(Players:GetPlayers()) do
+            if player ~= LocalPlayer and player.Character then
+                if not ESPData[player] or ESPData[player].char ~= player.Character then
+                    SetupESP(player, player.Character)
+                end
+            end
+        end
+    end
+end)
 
 for _, p in ipairs(Players:GetPlayers()) do HookPlayer(p) end
 Players.PlayerAdded:Connect(HookPlayer)
 Players.PlayerRemoving:Connect(RemoveESP)
 
 -- =====================================================================
--- RENDER LOOP 3D ESP
+-- RENDER LOOP 2D ESP (Sincronizado e Leve)
 -- =====================================================================
 RunService.RenderStepped:Connect(function()
     local myRoot = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
-
     local nearestPlayer = nil
-    local filterByNearest = States.TargetNearestOnly and myRoot ~= nil
-    if filterByNearest then
+    
+    if States.TargetNearestOnly and myRoot then
         local nearestDist = math.huge
         for player, data in pairs(ESPData) do
-            local char = data.char
-            if char and char.Parent then
-                local root = char:FindFirstChild("HumanoidRootPart")
+            if data.char and data.char.Parent then
+                local root = data.char:FindFirstChild("HumanoidRootPart")
                 if root then
                     local d = (myRoot.Position - root.Position).Magnitude
                     if d < nearestDist then
@@ -975,261 +107,88 @@ RunService.RenderStepped:Connect(function()
 
     for player, data in pairs(ESPData) do
         local char = data.char
-        if not char or not char.Parent then
-            RemoveESP(player)
-            continue
-        end
+        if not char or not char.Parent then continue end
 
         local hum = char:FindFirstChildOfClass("Humanoid")
         local rootPart = char:FindFirstChild("HumanoidRootPart")
 
         if not hum or hum.Health <= 0 or not rootPart then
-            if data.highlight then data.highlight.Enabled = false end
-            if data.billboard then data.billboard.Enabled = false end
+            data.visuals.box.Visible = false
+            data.visuals.label.Visible = false
             continue
         end
 
         local visible = true
-        if filterByNearest and nearestPlayer and nearestPlayer ~= player then
+        if States.TargetNearestOnly and nearestPlayer and nearestPlayer ~= player then
             visible = false
         end
 
-        if data.highlight then
-            data.highlight.Enabled = States.Wallhack and visible
-            data.highlight.FillColor = States.ESPColor
-            data.highlight.OutlineColor = States.ESPColor
-            data.highlight.FillTransparency = States.HighlightFillTransparency
-            data.highlight.OutlineTransparency = States.HighlightOutlineTransparency
-        end
-
-        if data.billboard and data.label then
-            if not data.billboard.Adornee or not data.billboard.Adornee.Parent then
-                data.billboard.Adornee = char:FindFirstChild("Head") or rootPart
-            end
-
-            data.billboard.Enabled = States.InfoESP and visible
-            if States.InfoESP and visible then
-                local lines = {}
-
-                -- Linha 1: [MOD] + Nome + [ROLE]
-                local headerParts = {}
-                if States.ShowModAlert and player:GetAttribute("IsModerator") == true then
-                    table.insert(headerParts, '<font color="rgb(255, 40, 40)">[MOD]</font>')
-                end
-                table.insert(headerParts, string.format('<font color="rgb(255, 255, 0)">%s</font>', player.Name))
-                if States.ShowRoleTag then
-                    local tag, color = GetRoleTag(player)
-                    if tag then
-                        table.insert(headerParts, string.format('<font color="%s">%s</font>', color, tag))
+        if States.Wallhack and visible then
+            local screenPos, onScreen = Camera:WorldToViewportPoint(rootPart.Position)
+            
+            if onScreen then
+                -- Cálculo de tamanho da Box baseado na distância
+                local distance = (Camera.CFrame.Position - rootPart.Position).Magnitude
+                local sizeX = 4000 / distance
+                local sizeY = 6000 / distance
+                
+                local v = data.visuals
+                v.box.Visible = true
+                v.box.Size = UDim2.new(0, sizeX, 0, sizeY)
+                v.box.Position = UDim2.new(0, screenPos.X - sizeX/2, 0, screenPos.Y - sizeY/2)
+                v.stroke.Color = States.ESPColor
+                
+                -- InfoESP (Texto)
+                if States.InfoESP then
+                    v.label.Visible = true
+                    v.label.Position = UDim2.new(0, 0, 0, -22)
+                    
+                    local lines = {}
+                    local headerParts = {}
+                    if States.ShowModAlert and player:GetAttribute("IsModerator") == true then
+                        table.insert(headerParts, '<font color="rgb(255, 40, 40)">[MOD]</font>')
                     end
-                end
-                table.insert(lines, table.concat(headerParts, " "))
-
-                -- Linha 2: HP | Armor | Dist
-                local infoParts = {}
-                if States.ShowHealth then
-                    table.insert(infoParts, string.format('<font color="rgb(0, 255, 80)">HP: %d</font>', math.floor(hum.Health)))
-                end
-                if States.ShowArmor then
-                    local armor, armorMax = GetArmorInfo(char, player)
-                    if armor > 0 then
-                        local armorStr = armorMax > 0 and string.format("Armor: %d/%d", math.floor(armor), math.floor(armorMax)) or string.format("Armor: %d", math.floor(armor))
-                        table.insert(infoParts, string.format('<font color="rgb(0, 170, 255)">%s</font>', armorStr))
+                    table.insert(headerParts, string.format('<font color="rgb(255, 255, 0)">%s</font>', player.Name))
+                    if States.ShowRoleTag then
+                        local tag, color = GetRoleTag(player)
+                        if tag then table.insert(headerParts, string.format('<font color="%s">%s</font>', color, tag)) end
                     end
-                end
-                if States.ShowDistance then
-                    local dist = myRoot and math.floor((myRoot.Position - rootPart.Position).Magnitude) or 0
-                    table.insert(infoParts, string.format('<font color="rgb(255, 60, 60)">Dist: %d</font>', dist))
-                end
-                if #infoParts > 0 then
-                    table.insert(lines, table.concat(infoParts, " | "))
-                end
+                    table.insert(lines, table.concat(headerParts, " "))
 
-                -- Linha 3: Bag Value (com fallback via InvJson)
-                if States.ShowBagValue then
-                    local bagVal = GetBagValue(player, char)
-                    if bagVal and bagVal > 0 then
-                        table.insert(lines, string.format('<font color="rgb(255, 215, 0)">Bag: $%s</font>', CommaFormat(bagVal)))
+                    local infoParts = {}
+                    if States.ShowHealth then
+                        table.insert(infoParts, string.format('<font color="rgb(0, 255, 80)">HP: %d</font>', math.floor(hum.Health)))
                     end
-                end
-
-                data.label.Text = table.concat(lines, "\n")
-            end
-        end
-    end
-end)
-
--- =====================================================================
--- COMBAT
--- =====================================================================
-local function GetClosestPlayer()
-    local closest = nil
-    local shortestDist = math.huge
-    local mousePos = UserInputService:GetMouseLocation()
-    for _, player in ipairs(Players:GetPlayers()) do
-        if player == LocalPlayer then continue end
-        local char = player.Character
-        local hum = char and char:FindFirstChildOfClass("Humanoid")
-        local part = char and (char:FindFirstChild(States.AimPart) or char:FindFirstChild("HumanoidRootPart"))
-        if part and hum and hum.Health > 0 then
-            local screenPos, onScreen = Camera:WorldToViewportPoint(part.Position)
-            if onScreen and screenPos.Z > 0 then
-                local dist = (Vector2.new(mousePos.X, mousePos.Y) - Vector2.new(screenPos.X, screenPos.Y)).Magnitude
-                if dist < shortestDist then
-                    shortestDist = dist
-                    closest = player
-                end
-            end
-        end
-    end
-    return closest
-end
-
-RunService.RenderStepped:Connect(function()
-    if States.Aimbot and UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton2) then
-        local target = GetClosestPlayer()
-        if target and target.Character then
-            local part = target.Character:FindFirstChild(States.AimPart)
-                or target.Character:FindFirstChild("HumanoidRootPart")
-            if part then
-                Camera.CFrame = CFrame.lookAt(Camera.CFrame.Position, part.Position)
-            end
-        end
-    end
-end)
-
--- =====================================================================
--- HOOKS: SilentAim + NoRecoil
--- =====================================================================
-local RECOIL_PATTERNS = {"recoil", "spread", "kick", "camerashake", "camerabob", "shake"}
-local function IsRecoilKey(name)
-    if type(name) ~= "string" then return false end
-    local low = name:lower()
-    for _, p in ipairs(RECOIL_PATTERNS) do
-        if low:find(p, 1, true) then return true end
-    end
-    return false
-end
-
-if hookmetamethod then
-    pcall(function()
-        local oldIndex
-        oldIndex = hookmetamethod(game, "__index", function(self, key)
-            if States.SilentAim and self == Camera and key == "CFrame" then
-                local target = GetClosestPlayer()
-                if target and target.Character then
-                    local part = target.Character:FindFirstChild(States.AimPart)
-                        or target.Character:FindFirstChild("HumanoidRootPart")
-                    if part then
-                        return CFrame.new(Camera.CFrame.Position, part.Position)
+                    if States.ShowArmor then
+                        local armor, armorMax = GetArmorInfo(char, player)
+                        if armor > 0 then
+                            local armorStr = armorMax > 0 and string.format("Armor: %d/%d", math.floor(armor), math.floor(armorMax)) or string.format("Armor: %d", math.floor(armor))
+                            table.insert(infoParts, string.format('<font color="rgb(0, 170, 255)">%s</font>', armorStr))
+                        end
                     end
-                end
-            end
-
-            if States.NoRecoil and key == "GetAttribute" then
-                local orig = oldIndex(self, key)
-                if type(orig) == "function" then
-                    return function(inst, attrName)
-                        if IsRecoilKey(attrName) then return 0 end
-                        return orig(inst, attrName)
+                    if States.ShowDistance then
+                        local dist = myRoot and math.floor((myRoot.Position - rootPart.Position).Magnitude) or 0
+                        table.insert(infoParts, string.format('<font color="rgb(255, 60, 60)">Dist: %d</font>', dist))
                     end
-                end
-                return orig
-            end
+                    if #infoParts > 0 then table.insert(lines, table.concat(infoParts, " | ")) end
 
-            if States.NoRecoil and key == "SetAttribute" then
-                local orig = oldIndex(self, key)
-                if type(orig) == "function" then
-                    return function(inst, attrName, value)
-                        if IsRecoilKey(attrName) then return end
-                        return orig(inst, attrName, value)
+                    if States.ShowBagValue then
+                        local bagVal = GetBagValue(player, char)
+                        if bagVal and bagVal > 0 then
+                            table.insert(lines, string.format('<font color="rgb(255, 215, 0)">Bag: $%s</font>', CommaFormat(bagVal)))
+                        end
                     end
+                    v.label.Text = table.concat(lines, "\n")
+                else
+                    v.label.Visible = false
                 end
-                return orig
+            else
+                data.visuals.box.Visible = false
+                data.visuals.label.Visible = false
             end
-
-            if States.NoRecoil and key == "CameraOffset" then
-                local ok2, isHum = pcall(function() return self:IsA("Humanoid") end)
-                if ok2 and isHum then return Vector3.zero end
-            end
-
-            return oldIndex(self, key)
-        end)
-    end)
-
-    pcall(function()
-        local oldNewIndex
-        oldNewIndex = hookmetamethod(game, "__newindex", function(self, key, value)
-            if States.NoRecoil and key == "CameraOffset" then
-                local ok2, isHum = pcall(function() return self:IsA("Humanoid") end)
-                if ok2 and isHum then return end
-            end
-            return oldNewIndex(self, key, value)
-        end)
-    end)
-end
-
--- =====================================================================
--- NOCLIP
--- =====================================================================
-local NoclipOriginal = {}
-RunService.Stepped:Connect(function()
-    if not LocalPlayer.Character then return end
-    if States.Noclip then
-        for _, part in ipairs(LocalPlayer.Character:GetDescendants()) do
-            if part:IsA("BasePart") then
-                if NoclipOriginal[part] == nil then
-                    NoclipOriginal[part] = part.CanCollide
-                end
-                part.CanCollide = false
-            end
-        end
-    else
-        local keys = {}
-        for part in pairs(NoclipOriginal) do table.insert(keys, part) end
-        for _, part in ipairs(keys) do
-            if part and part.Parent then
-                part.CanCollide = NoclipOriginal[part]
-            end
-            NoclipOriginal[part] = nil
-        end
-    end
-end)
-
--- =====================================================================
--- SPEED HACK
--- =====================================================================
-local function UpdateSpeed()
-    local char = LocalPlayer.Character
-    if not char then return end
-    local hum = char:FindFirstChildOfClass("Humanoid")
-    if not hum then return end
-    if States.SpeedHack then
-        hum.WalkSpeed = States.SpeedValue
-    else
-        hum.WalkSpeed = 16
-    end
-end
-_G.BlossomUpdateSpeed = UpdateSpeed
-
-LocalPlayer.CharacterAdded:Connect(function()
-    task.wait(0.5)
-    NoclipOriginal = {}
-    UpdateSpeed()
-end)
-
--- =====================================================================
--- ANTI-AFK
--- =====================================================================
-task.spawn(function()
-    while true do
-        task.wait(60)
-        if States.AntiAFK then
-            pcall(function()
-                local vu = game:GetService("VirtualUser")
-                vu:CaptureController()
-                vu:ClickButton2(Vector2.new())
-            end)
+        else
+            data.visuals.box.Visible = false
+            data.visuals.label.Visible = false
         end
     end
 end)
