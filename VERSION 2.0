@@ -7,18 +7,27 @@ local HttpService = game:GetService("HttpService")
 local LocalPlayer = Players.LocalPlayer
 local Camera = workspace.CurrentCamera
 
--- [[ REMOVER UI ANTIGA ]]
+-- [[ REMOVER UI E ESP ANTIGOS ]]
 pcall(function()
     local old = game.CoreGui:FindFirstChild("Blossom_Style_Hub")
     if old then old:Destroy() end
     local oldEsp = game.CoreGui:FindFirstChild("Blossom_ESP_Layer")
     if oldEsp then oldEsp:Destroy() end
+    local oldFolder = game.CoreGui:FindFirstChild("Blossom_ESPFolder")
+    if oldFolder then oldFolder:Destroy() end
+
+    -- Limpa Highlights/Billboards órfãos no workspace de execuções anteriores
+    for _, d in ipairs(workspace:GetDescendants()) do
+        if d.Name == "ESP_Highlight" or d.Name == "ESP_Info" or d.Name == "Blossom_Highlight" or d.Name == "Blossom_Info" then
+            d:Destroy()
+        end
+    end
 end)
 
 -- [[ ESTADOS ]]
 local States = {
-    Wallhack = false,
-    InfoESP = false,
+    Wallhack = true,
+    InfoESP = true,
     Noclip = false,
     SpeedHack = false,
     SpeedValue = 32,
@@ -103,16 +112,6 @@ local ToggleRefs = {}
 local function SetState(key, value)
     States[key] = value
     if ToggleRefs[key] then ToggleRefs[key].apply(value) end
-end
-
-local function CommaFormat(n)
-    local formatted = tostring(math.floor(tonumber(n) or 0))
-    while true do
-        local k
-        formatted, k = formatted:gsub("^(-?%d+)(%d%d%d)", "%1,%2")
-        if k == 0 then break end
-    end
-    return formatted
 end
 
 local function FormatMoneyShort(n)
@@ -218,8 +217,6 @@ local function GetBagValue(player, char)
     end
 
     local val = 0
-
-    -- 1) Atributos diretos
     local v = player:GetAttribute("BagValue")
     if type(v) == "number" and v > 0 then
         val = v
@@ -228,12 +225,10 @@ local function GetBagValue(player, char)
         if type(v) == "number" and v > 0 then
             val = v
         else
-            -- 2) ValueObjects
             local obj = player:FindFirstChild("BagValue") or char:FindFirstChild("BagValue")
             if obj and (obj:IsA("IntValue") or obj:IsA("NumberValue")) and obj.Value > 0 then
                 val = obj.Value
             else
-                -- 3) Fallback InvJson
                 local invJson = player:GetAttribute("InvJson") or char:GetAttribute("InvJson")
                 if type(invJson) == "string" then
                     local calc = SumInvJsonValue(invJson)
@@ -246,6 +241,11 @@ local function GetBagValue(player, char)
     BagCache[player] = { val = val, last = now }
     return val
 end
+
+-- [[ PASTA DE ESP NO COREGUI (IMUNE À LIMPEZA DO PERSONAGEM) ]]
+local ESPFolder = Instance.new("Folder")
+ESPFolder.Name = "Blossom_ESPFolder"
+ESPFolder.Parent = game.CoreGui
 
 -- [[ INTERFACE ]]
 local ScreenGui = Instance.new("ScreenGui")
@@ -864,7 +864,7 @@ UserInputService.InputChanged:Connect(function(input)
 end)
 
 -- =====================================================================
--- ESP 3D PROPORCIONAL E FIXO ACIMA DO HIGHLIGHT
+-- ESP 3D CORRIGIDO (PARENT NO COREGUI + ESPERA CARREGAMENTO + PRIORIDADE)
 -- =====================================================================
 local ESPData = {}
 
@@ -906,8 +906,9 @@ local function WaitForCharacter(char, timeout)
     timeout = timeout or 15
     local t = 0
     while t < timeout do
-        if not char or not char:IsDescendantOf(workspace) then return false end
-        if char:FindFirstChildOfClass("Humanoid")
+        if not char then return false end
+        if char:IsDescendantOf(workspace)
+           and char:FindFirstChildOfClass("Humanoid")
            and char:FindFirstChild("HumanoidRootPart")
            and char:FindFirstChild("Head") then
             return true
@@ -915,15 +916,20 @@ local function WaitForCharacter(char, timeout)
         task.wait(0.1)
         t = t + 0.1
     end
-    return char and char:IsDescendantOf(workspace)
+    return char ~= nil and char:IsDescendantOf(workspace)
 end
 
 local function SetupESP(player, char)
     if player == LocalPlayer then return end
-    if not char or not char:IsDescendantOf(workspace) then return end
+    if not char then return end
 
     RemoveESP(player)
 
+    -- Espera o personagem entrar no workspace e carregar as partes (não aborta antes!)
+    local ok = WaitForCharacter(char, 15)
+    if not ok or not char.Parent then return end
+
+    -- Highlight parented no ESPFolder (CoreGui) + Adornee no personagem -> imune a limpeza do jogo
     local h = Instance.new("Highlight")
     h.Name = "ESP_Highlight"
     h.Adornee = char
@@ -933,8 +939,9 @@ local function SetupESP(player, char)
     h.OutlineTransparency = States.HighlightOutlineTransparency
     h.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
     h.Enabled = false
-    h.Parent = char
+    h.Parent = ESPFolder
 
+    -- BillboardGui parented no ESPFolder + Adornee no Head -> imune a limpeza
     local billboard = Instance.new("BillboardGui")
     billboard.Name = "ESP_Info"
     billboard.Size = UDim2.new(0, 230, 0, 52)
@@ -942,8 +949,9 @@ local function SetupESP(player, char)
     billboard.LightInfluence = 0
     billboard.StudsOffset = Vector3.new(0, 2.7, 0)
     billboard.MaxDistance = 1000
+    billboard.Adornee = char:FindFirstChild("Head") or char:FindFirstChild("HumanoidRootPart")
     billboard.Enabled = false
-    billboard.Parent = char
+    billboard.Parent = ESPFolder
 
     local label = Instance.new("TextLabel")
     label.Name = "InfoLabel"
@@ -958,21 +966,12 @@ local function SetupESP(player, char)
     label.TextColor3 = Color3.fromRGB(255, 255, 255)
     label.Parent = billboard
 
-    local data = {
+    ESPData[player] = {
         char = char,
         highlight = h,
         billboard = billboard,
         label = label,
-        baseW = 230,
     }
-    ESPData[player] = data
-
-    task.spawn(function()
-        local ok = WaitForCharacter(char, 15)
-        if not ok or not char:IsDescendantOf(workspace) then return end
-        if ESPData[player] ~= data then return end
-        billboard.Adornee = char:FindFirstChild("Head") or char:FindFirstChild("HumanoidRootPart")
-    end)
 end
 
 local function HookPlayer(player)
@@ -991,37 +990,39 @@ Players.PlayerAdded:Connect(HookPlayer)
 Players.PlayerRemoving:Connect(RemoveESP)
 
 -- =====================================================================
--- RENDER LOOP 3D ESP (PROPORCIONAL + FIXO ACIMA DO HIGHLIGHT)
+-- RENDER LOOP 3D ESP
 -- =====================================================================
 RunService.RenderStepped:Connect(function()
+    Camera = workspace.CurrentCamera
+
     local myRoot = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+
+    -- Coleta distâncias e ordena para priorizar os 28 mais próximos no Highlight (limite Roblox = 31)
+    local ordered = {}
+    for player, data in pairs(ESPData) do
+        local char = data.char
+        if char and char.Parent then
+            local rootPart = char:FindFirstChild("HumanoidRootPart")
+            local dist = (myRoot and rootPart) and (myRoot.Position - rootPart.Position).Magnitude or 0
+            table.insert(ordered, { player = player, data = data, dist = dist })
+        else
+            RemoveESP(player)
+        end
+    end
+    table.sort(ordered, function(a, b) return a.dist < b.dist end)
 
     local nearestPlayer = nil
     local filterByNearest = States.TargetNearestOnly and myRoot ~= nil
-    if filterByNearest then
-        local nearestDist = math.huge
-        for player, data in pairs(ESPData) do
-            local char = data.char
-            if char and char.Parent then
-                local root = char:FindFirstChild("HumanoidRootPart")
-                if root then
-                    local d = (myRoot.Position - root.Position).Magnitude
-                    if d < nearestDist then
-                        nearestDist = d
-                        nearestPlayer = player
-                    end
-                end
-            end
-        end
+    if filterByNearest and #ordered > 0 then
+        nearestPlayer = ordered[1].player
     end
 
-    for player, data in pairs(ESPData) do
-        local char = data.char
-        if not char or not char.Parent then
-            RemoveESP(player)
-            continue
-        end
+    local highlightBudget = 28
 
+    for idx, entry in ipairs(ordered) do
+        local player = entry.player
+        local data = entry.data
+        local char = data.char
         local hum = char:FindFirstChildOfClass("Humanoid")
         local rootPart = char:FindFirstChild("HumanoidRootPart")
 
@@ -1031,24 +1032,31 @@ RunService.RenderStepped:Connect(function()
             continue
         end
 
+        local dist = math.floor(entry.dist)
         local visible = true
+
         if filterByNearest and nearestPlayer and nearestPlayer ~= player then
             visible = false
         end
-
-        local dist = myRoot and math.floor((myRoot.Position - rootPart.Position).Magnitude) or 0
         if dist > States.MaxESPDistance then
             visible = false
         end
 
+        -- Highlight (respeita orçamento de 28 para nunca estourar limite do Roblox)
         if data.highlight then
-            data.highlight.Enabled = States.Wallhack and visible
+            local canHighlight = (idx <= highlightBudget)
+            data.highlight.Enabled = States.Wallhack and visible and canHighlight
             data.highlight.FillColor = States.ESPColor
             data.highlight.OutlineColor = States.ESPColor
             data.highlight.FillTransparency = States.HighlightFillTransparency
             data.highlight.OutlineTransparency = States.HighlightOutlineTransparency
+            -- Garante adornee sempre apontando pro char atual
+            if data.highlight.Adornee ~= char then
+                data.highlight.Adornee = char
+            end
         end
 
+        -- Billboard Info
         if data.billboard and data.label then
             local head = char:FindFirstChild("Head")
             if not data.billboard.Adornee or not data.billboard.Adornee.Parent then
@@ -1074,7 +1082,7 @@ RunService.RenderStepped:Connect(function()
 
                 local lines = {}
 
-                -- Linha 1: [MOD] + Nome (amarelo) + Role
+                -- Linha 1: [MOD] + Nome + Role
                 local headerParts = {}
                 if States.ShowModAlert and player:GetAttribute("IsModerator") == true then
                     table.insert(headerParts, '<font color="rgb(255, 40, 40)">[MOD]</font>')
@@ -1130,7 +1138,7 @@ RunService.RenderStepped:Connect(function()
                     table.insert(lines, table.concat(infoParts, " | "))
                 end
 
-                -- Linha 3: Bag Value (apenas perto para não poluir)
+                -- Linha 3: Bag Value (apenas perto)
                 if States.ShowBagValue and not compact and not minimal then
                     local bagVal = GetBagValue(player, char)
                     if bagVal and bagVal > 0 then
@@ -1154,6 +1162,7 @@ end)
 -- COMBAT
 -- =====================================================================
 local function GetClosestPlayer()
+    Camera = workspace.CurrentCamera
     local closest = nil
     local shortestDist = math.huge
     local mousePos = UserInputService:GetMouseLocation()
@@ -1177,6 +1186,7 @@ local function GetClosestPlayer()
 end
 
 RunService.RenderStepped:Connect(function()
+    Camera = workspace.CurrentCamera
     if States.Aimbot and UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton2) then
         local target = GetClosestPlayer()
         if target and target.Character then
@@ -1190,7 +1200,7 @@ RunService.RenderStepped:Connect(function()
 end)
 
 -- =====================================================================
--- HOOKS: SilentAim + NoRecoil (corrigido para SettingsJson / fireKick / ShotSeed)
+-- HOOKS: SilentAim + NoRecoil
 -- =====================================================================
 local RECOIL_PATTERNS = {"recoil", "spread", "kick", "camerashake", "camerabob", "shake"}
 local function IsRecoilKey(name)
@@ -1202,7 +1212,6 @@ local function IsRecoilKey(name)
     return false
 end
 
--- 1) Força fireKick/viewShake = false no SettingsJson e módulos de configuração
 local NoRecoilModules = {}
 local NoRecoilScanned = false
 
@@ -1233,7 +1242,6 @@ end
 local function ApplyNoRecoilSettings()
     if not States.NoRecoil then return end
 
-    -- SettingsJson do LocalPlayer (onde ficam fireKick e viewShake)
     local raw = LocalPlayer:GetAttribute("SettingsJson")
     if type(raw) == "string" and raw ~= "" then
         local ok, data = pcall(function() return HttpService:JSONDecode(raw) end)
@@ -1249,7 +1257,6 @@ local function ApplyNoRecoilSettings()
         end
     end
 
-    -- Módulos encontrados
     if not NoRecoilScanned then ScanNoRecoilModules() end
     for _, mod in ipairs(NoRecoilModules) do
         pcall(function()
@@ -1272,11 +1279,13 @@ task.spawn(function()
     end
 end)
 
--- 2) Cancela kick vertical de câmera ao atirar (usando ShotSeed e botão de tiro)
 local lastPitch = nil
 local lastShotSeed = nil
 
 RunService.RenderStepped:Connect(function()
+    Camera = workspace.CurrentCamera
+    if not Camera then return end
+
     local pitch = math.asin(math.clamp(Camera.CFrame.LookVector.Y, -1, 1))
 
     if States.NoRecoil then
@@ -1289,8 +1298,6 @@ RunService.RenderStepped:Connect(function()
 
         local firing = UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton1)
         local mouseDelta = UserInputService:GetMouseDelta()
-
-        -- Não interfere enquanto o Aimbot estiver segurando o RMB
         local aiming = States.Aimbot and UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton2)
 
         if lastPitch and not aiming and (shotNow or firing) then
@@ -1307,18 +1314,18 @@ RunService.RenderStepped:Connect(function()
     lastPitch = pitch
 end)
 
--- 3) Metamethod hooks: SilentAim + NoRecoil
 if hookmetamethod then
     pcall(function()
         local oldIndex
         oldIndex = hookmetamethod(game, "__index", function(self, key)
-            if States.SilentAim and self == Camera and key == "CFrame" then
+            local cam = workspace.CurrentCamera
+            if States.SilentAim and self == cam and key == "CFrame" then
                 local target = GetClosestPlayer()
                 if target and target.Character then
                     local part = target.Character:FindFirstChild(States.AimPart)
                         or target.Character:FindFirstChild("HumanoidRootPart")
                     if part then
-                        return CFrame.new(Camera.CFrame.Position, part.Position)
+                        return CFrame.new(cam.CFrame.Position, part.Position)
                     end
                 end
             end
@@ -1363,9 +1370,9 @@ if hookmetamethod then
                 if ok2 and isHum then return end
             end
 
-            -- Cancela escrita de kick para cima diretamente em Camera.CFrame
-            if States.NoRecoil and self == Camera and key == "CFrame" then
-                local curPitch = math.asin(math.clamp(Camera.CFrame.LookVector.Y, -1, 1))
+            local cam = workspace.CurrentCamera
+            if States.NoRecoil and self == cam and key == "CFrame" then
+                local curPitch = math.asin(math.clamp(cam.CFrame.LookVector.Y, -1, 1))
                 local newPitch = math.asin(math.clamp(value.LookVector.Y, -1, 1))
                 local deltaPitch = newPitch - curPitch
                 local mouseDelta = UserInputService:GetMouseDelta()
