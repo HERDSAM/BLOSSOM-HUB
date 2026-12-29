@@ -3,6 +3,7 @@ local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local TweenService = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
+local HttpService = game:GetService("HttpService")
 local LocalPlayer = Players.LocalPlayer
 local Camera = workspace.CurrentCamera
 
@@ -27,12 +28,16 @@ local States = {
     AntiAFK = false,
     AimPart = "Head",
     ShowHealth = true,
+    ShowArmor = true,
     ShowDistance = true,
+    ShowBagValue = true,
+    ShowRoleTag = true,
+    ShowModAlert = true,
     TargetNearestOnly = false,
 
     -- Roxo forte
-    ESPColor = Color3.fromRGB(155, 0, 255),
-    AllyColor = Color3.fromRGB(155, 0, 255),
+    ESPColor = Color3.fromRGB(160, 0, 255),
+    AllyColor = Color3.fromRGB(160, 0, 255),
     HighlightFillTransparency = 0.35,
     HighlightOutlineTransparency = 0,
 
@@ -94,6 +99,123 @@ local ToggleRefs = {}
 local function SetState(key, value)
     States[key] = value
     if ToggleRefs[key] then ToggleRefs[key].apply(value) end
+end
+
+local function CommaFormat(n)
+    local formatted = tostring(math.floor(tonumber(n) or 0))
+    while true do
+        local k
+        formatted, k = formatted:gsub("^(-?%d+)(%d%d%d)", "%1,%2")
+        if k == 0 then break end
+    end
+    return formatted
+end
+
+-- =====================================================================
+-- TABELA DE PREÇOS DINÂMICA (para calcular BagValue via InvJson)
+-- =====================================================================
+local ItemPrices = nil
+
+local function ExtractPrice(val)
+    if type(val) == "number" then return val end
+    if type(val) == "table" then
+        return tonumber(val.value or val.price or val.worth or val.cost or val.sell or 0) or 0
+    end
+    return 0
+end
+
+local function FindPriceTable()
+    if ItemPrices then return ItemPrices end
+    local known = {"injector_1", "armor_assault", "stinger7_mk2", "painting_2", "watch_nurdan"}
+
+    local function checkTable(t)
+        if type(t) ~= "table" then return false end
+        for _, id in ipairs(known) do
+            if t[id] ~= nil then return true end
+        end
+        return false
+    end
+
+    local ok, result = pcall(function()
+        for _, desc in ipairs(game:GetService("ReplicatedStorage"):GetDescendants()) do
+            if desc:IsA("ModuleScript") then
+                local ok2, mod = pcall(require, desc)
+                if ok2 and checkTable(mod) then
+                    return mod
+                end
+            end
+        end
+        if checkTable(shared) then return shared end
+        if checkTable(_G) then return _G end
+        return nil
+    end)
+
+    if ok and result then
+        ItemPrices = result
+        print("[Blossom] Tabela de preços encontrada automaticamente!")
+    end
+    return ItemPrices
+end
+
+local function GetItemPrice(id)
+    if not ItemPrices then FindPriceTable() end
+    if not ItemPrices or type(id) ~= "string" then return 0 end
+    return ExtractPrice(ItemPrices[id])
+end
+
+local function SumInvJsonValue(jsonStr)
+    if type(jsonStr) ~= "string" or jsonStr == "" then return nil end
+    local ok, data = pcall(function()
+        return HttpService:JSONDecode(jsonStr)
+    end)
+    if not ok or type(data) ~= "table" then return nil end
+
+    local total = 0
+    local function walk(node)
+        if type(node) ~= "table" then return end
+        if type(node.id) == "string" then
+            local price = GetItemPrice(node.id)
+            local qty = tonumber(node.q) or 1
+            total = total + price * qty
+            return
+        end
+        for k, v in pairs(node) do
+            if k ~= "id" and type(v) == "string" then
+                local price = GetItemPrice(v)
+                if price > 0 then
+                    total = total + price
+                end
+            elseif type(v) == "table" then
+                walk(v)
+            end
+        end
+    end
+    walk(data)
+    return total
+end
+
+local function GetBagValue(player, char)
+    -- 1) Tenta atributos diretos (player / character)
+    local v = player:GetAttribute("BagValue")
+    if type(v) == "number" and v > 0 then return v end
+
+    v = char:GetAttribute("BagValue")
+    if type(v) == "number" and v > 0 then return v end
+
+    -- 2) ValueObjects
+    local obj = player:FindFirstChild("BagValue") or char:FindFirstChild("BagValue")
+    if obj and (obj:IsA("IntValue") or obj:IsA("NumberValue")) and obj.Value > 0 then
+        return obj.Value
+    end
+
+    -- 3) Fallback: calcula pelo InvJson
+    local invJson = player:GetAttribute("InvJson") or char:GetAttribute("InvJson")
+    if type(invJson) == "string" then
+        local calc = SumInvJsonValue(invJson)
+        if calc and calc > 0 then return calc end
+    end
+
+    return 0
 end
 
 -- [[ INTERFACE ]]
@@ -459,13 +581,17 @@ end
 CreateGroupHeader(LeftCol, "ESP Core", 1)
 local espCard = CreateCard(LeftCol, 2)
 CreateBlossomToggle(espCard, "Wallhack (3D Highlight)", "Wallhack", 1)
-CreateBlossomToggle(espCard, "Player Info (Name / HP / Dist)", "InfoESP", 3)
+CreateBlossomToggle(espCard, "Player Info (Name / HP / Armor / Dist)", "InfoESP", 3)
 
 CreateGroupHeader(LeftCol, "Appearance", 3)
 local appearCard = CreateCard(LeftCol, 4)
 CreateBlossomColorInput(appearCard, "ESP Color (R,G,B)", 1)
 CreateBlossomToggle(appearCard, "Show Health in ESP", "ShowHealth", 2)
-CreateBlossomToggle(appearCard, "Show Distance in ESP", "ShowDistance", 3)
+CreateBlossomToggle(appearCard, "Show Armor in ESP", "ShowArmor", 3)
+CreateBlossomToggle(appearCard, "Show Distance in ESP", "ShowDistance", 4)
+CreateBlossomToggle(appearCard, "Show Bag Value in ESP", "ShowBagValue", 5)
+CreateBlossomToggle(appearCard, "Show Role Tag (Bandido/Civil/Cop)", "ShowRoleTag", 6)
+CreateBlossomToggle(appearCard, "Show Moderator Alert", "ShowModAlert", 7)
 
 CreateGroupHeader(RightCol, "Movement", 1)
 local moveCard = CreateCard(RightCol, 2)
@@ -701,9 +827,34 @@ UserInputService.InputChanged:Connect(function(input)
 end)
 
 -- =====================================================================
--- ESP 3D (Highlight Roxo Forte + Billboard com Nome Amarelo, HP Verde e Dist Vermelho)
+-- ESP 3D
 -- =====================================================================
 local ESPData = {}
+
+local function GetArmorInfo(char, player)
+    local armor = char:GetAttribute("Armor")
+    if type(armor) ~= "number" then armor = player:GetAttribute("Armor") end
+    local armorMax = char:GetAttribute("ArmorMax")
+    if type(armorMax) ~= "number" then armorMax = player:GetAttribute("ArmorMax") end
+    if type(armor) ~= "number" then armor = 0 end
+    if type(armorMax) ~= "number" then armorMax = 0 end
+    return armor, armorMax
+end
+
+local function GetRoleTag(player)
+    local role = player:GetAttribute("Role")
+    if type(role) ~= "string" or role == "" then return nil, nil end
+    local low = role:lower()
+    if low == "criminal" or low == "bandido" then
+        return "[BANDIDO]", "rgb(255, 60, 60)"
+    elseif low == "cop" or low == "police" or low == "officer" then
+        return "[COP]", "rgb(60, 150, 255)"
+    elseif low == "civilian" or low == "civil" or low == "citizen" then
+        return "[CIVIL]", "rgb(200, 200, 200)"
+    else
+        return "[" .. string.upper(role) .. "]", "rgb(200, 200, 200)"
+    end
+end
 
 local function RemoveESP(player)
     local data = ESPData[player]
@@ -735,26 +886,22 @@ local function SetupESP(player, char)
 
     RemoveESP(player)
 
-    local strongPurple = States.ESPColor
-
-    -- 3D Highlight (roxo forte)
     local h = Instance.new("Highlight")
     h.Name = "ESP_Highlight"
     h.Adornee = char
-    h.FillColor = strongPurple
-    h.OutlineColor = strongPurple
+    h.FillColor = States.ESPColor
+    h.OutlineColor = States.ESPColor
     h.FillTransparency = States.HighlightFillTransparency
     h.OutlineTransparency = States.HighlightOutlineTransparency
     h.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
     h.Enabled = false
     h.Parent = char
 
-    -- BillboardGui preso ao Head
     local billboard = Instance.new("BillboardGui")
     billboard.Name = "ESP_Info"
-    billboard.Size = UDim2.new(0, 170, 0, 44)
+    billboard.Size = UDim2.new(0, 320, 0, 86)
     billboard.AlwaysOnTop = true
-    billboard.StudsOffset = Vector3.new(0, 2.6, 0)
+    billboard.StudsOffset = Vector3.new(0, 3.0, 0)
     billboard.Enabled = false
     billboard.Parent = char
 
@@ -847,7 +994,6 @@ RunService.RenderStepped:Connect(function()
             visible = false
         end
 
-        -- Highlight sempre em roxo forte
         if data.highlight then
             data.highlight.Enabled = States.Wallhack and visible
             data.highlight.FillColor = States.ESPColor
@@ -856,7 +1002,6 @@ RunService.RenderStepped:Connect(function()
             data.highlight.OutlineTransparency = States.HighlightOutlineTransparency
         end
 
-        -- Info (Username amarelo + HP verde + Dist vermelho)
         if data.billboard and data.label then
             if not data.billboard.Adornee or not data.billboard.Adornee.Parent then
                 data.billboard.Adornee = char:FindFirstChild("Head") or rootPart
@@ -864,34 +1009,51 @@ RunService.RenderStepped:Connect(function()
 
             data.billboard.Enabled = States.InfoESP and visible
             if States.InfoESP and visible then
-                local infoParts = {}
+                local lines = {}
 
-                if States.ShowHealth then
-                    table.insert(infoParts, string.format(
-                        '<font color="rgb(0, 255, 80)">HP: %d</font>',
-                        math.floor(hum.Health)
-                    ))
+                -- Linha 1: [MOD] + Nome + [ROLE]
+                local headerParts = {}
+                if States.ShowModAlert and player:GetAttribute("IsModerator") == true then
+                    table.insert(headerParts, '<font color="rgb(255, 40, 40)">[MOD]</font>')
                 end
+                table.insert(headerParts, string.format('<font color="rgb(255, 255, 0)">%s</font>', player.Name))
+                if States.ShowRoleTag then
+                    local tag, color = GetRoleTag(player)
+                    if tag then
+                        table.insert(headerParts, string.format('<font color="%s">%s</font>', color, tag))
+                    end
+                end
+                table.insert(lines, table.concat(headerParts, " "))
 
+                -- Linha 2: HP | Armor | Dist
+                local infoParts = {}
+                if States.ShowHealth then
+                    table.insert(infoParts, string.format('<font color="rgb(0, 255, 80)">HP: %d</font>', math.floor(hum.Health)))
+                end
+                if States.ShowArmor then
+                    local armor, armorMax = GetArmorInfo(char, player)
+                    if armor > 0 then
+                        local armorStr = armorMax > 0 and string.format("Armor: %d/%d", math.floor(armor), math.floor(armorMax)) or string.format("Armor: %d", math.floor(armor))
+                        table.insert(infoParts, string.format('<font color="rgb(0, 170, 255)">%s</font>', armorStr))
+                    end
+                end
                 if States.ShowDistance then
                     local dist = myRoot and math.floor((myRoot.Position - rootPart.Position).Magnitude) or 0
-                    table.insert(infoParts, string.format(
-                        '<font color="rgb(255, 60, 60)">Dist: %d</font>',
-                        dist
-                    ))
+                    table.insert(infoParts, string.format('<font color="rgb(255, 60, 60)">Dist: %d</font>', dist))
                 end
-
-                local nameLine = string.format(
-                    '<font color="rgb(255, 255, 0)">%s</font>',
-                    player.Name
-                )
-                local infoLine = table.concat(infoParts, " | ")
-
                 if #infoParts > 0 then
-                    data.label.Text = nameLine .. "\n" .. infoLine
-                else
-                    data.label.Text = nameLine
+                    table.insert(lines, table.concat(infoParts, " | "))
                 end
+
+                -- Linha 3: Bag Value (com fallback via InvJson)
+                if States.ShowBagValue then
+                    local bagVal = GetBagValue(player, char)
+                    if bagVal and bagVal > 0 then
+                        table.insert(lines, string.format('<font color="rgb(255, 215, 0)">Bag: $%s</font>', CommaFormat(bagVal)))
+                    end
+                end
+
+                data.label.Text = table.concat(lines, "\n")
             end
         end
     end
