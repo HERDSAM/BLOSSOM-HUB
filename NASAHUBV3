@@ -1,35 +1,44 @@
 --=====================================================================
--- NASA HUB v5.0 — ESP OTIMIZADO (sem Loot, sem DescendantAdded)
--- 31 Highlights + Overflow Adornment + Tag compacta
+-- NASA HUB v6.0 — ESP OTIMIZADO + UI RESPONSIVA
+-- Abas | Sliders | Dropdown real | Atributos via Signal | Cache de Partes
 -- RightShift = ligar/desligar | Insert = minimizar/restaurar
 --=====================================================================
 local Players           = game:GetService("Players")
 local RunService        = game:GetService("RunService")
 local TweenService      = game:GetService("TweenService")
 local UserInputService  = game:GetService("UserInputService")
+local Stats             = game:GetService("Stats")
 
 local LocalPlayer = Players.LocalPlayer
 
--- // LIMPEZA DE EXECUÇÕES ANTERIORES (evita loops/eventos empilhados)
-if _G.NASA_HUB_Cleanup then
-    pcall(_G.NASA_HUB_Cleanup)
-    _G.NASA_HUB_Cleanup = nil
-end
+-- // CLEANUP GLOBAL + GENERATION
+if _G.NASA_HUB_Cleanup then pcall(_G.NASA_HUB_Cleanup); _G.NASA_HUB_Cleanup = nil end
+local GENERATION = 1
+_G.NASA_HUB_GEN = (_G.NASA_HUB_GEN or 0) + 1
+local MY_GEN = _G.NASA_HUB_GEN
 
 local Connections = {}
 local function Bind(signal, fn)
-    local conn = signal:Connect(fn)
-    Connections[#Connections + 1] = conn
-    return conn
+    local c = signal:Connect(fn)
+    Connections[#Connections + 1] = c
+    return c
+end
+
+local function IsAliveGen()
+    return _G.NASA_HUB_GEN == MY_GEN
 end
 
 _G.NASA_HUB_Cleanup = function()
-    for _, c in ipairs(Connections) do
-        pcall(function() c:Disconnect() end)
-    end
+    _G.NASA_HUB_GEN = (_G.NASA_HUB_GEN or 0) + 1
+    for _, c in ipairs(Connections) do pcall(function() c:Disconnect() end) end
     table.clear(Connections)
+    for _, n in ipairs({"CustomESP_Folder", "NASA_HUB_UI"}) do
+        local old = game.CoreGui:FindFirstChild(n)
+        if old then old:Destroy() end
+    end
 end
 
+-- // ESTADOS
 local States = {
     Enabled        = true,
     ShowHighlight  = true,
@@ -38,7 +47,17 @@ local States = {
     ShowHealth     = true,
     ShowArmor      = true,
     ShowDistance   = true,
+    ShowOffWorld   = true,
+    WantedOnly     = false,
+    HideDead       = false,
+
+    RoleFilter     = "All",
+    ColorMode      = "Role Color",
+    MaxDistance    = 0,
     UpdateRate     = 0.1,
+    FillTransparency = 0.30,
+    TagScale       = 1.0,
+    PerfMode       = true,
 
     RoleColors = {
         criminal = Color3.fromRGB(255, 45, 45),
@@ -46,29 +65,80 @@ local States = {
         cop      = Color3.fromRGB(60, 140, 255),
         default  = Color3.fromRGB(205, 215, 255),
     },
+    ColorPresets = {
+        ["Role Color"] = nil,
+        ["Yellow"]     = Color3.fromRGB(255, 255, 0),
+        ["White"]      = Color3.fromRGB(240, 240, 250),
+        ["Purple"]     = Color3.fromRGB(160, 80, 255),
+        ["Cyan"]       = Color3.fromRGB(0, 220, 255),
+    },
 
     NameColor      = Color3.fromRGB(255, 255, 0),
     HealthColor    = Color3.fromRGB(255, 30, 30),
     ArmorColor     = Color3.fromRGB(20, 80, 255),
     BarBgColor     = Color3.fromRGB(20, 20, 25),
     BarBorderColor = Color3.fromRGB(190, 190, 200),
-    HighlightFillTransparency = 0.30,
 }
 
+-- // CONFIG SAVE/LOAD (opcional)
+local CONFIG_KEYS = {
+    "ShowHighlight","ShowAdornment","ShowRole","ShowHealth","ShowArmor",
+    "ShowDistance","ShowOffWorld","WantedOnly","HideDead","RoleFilter",
+    "ColorMode","MaxDistance","UpdateRate","FillTransparency","TagScale","PerfMode"
+}
+
+local function SaveConfig()
+    local tbl = {}
+    for _, k in ipairs(CONFIG_KEYS) do tbl[k] = States[k] end
+    _G.NASA_HUB_SAVED_CONFIG = tbl
+    local okFn, wf = pcall(function() return writefile end)
+    if okFn and type(wf) == "function" then
+        local ok, json = pcall(function()
+            return game:GetService("HttpService"):JSONEncode(tbl)
+        end)
+        if ok then pcall(function() wf("nasa_hub_config.json", json) end) end
+    end
+end
+
+local function LoadConfig()
+    local data = _G.NASA_HUB_SAVED_CONFIG
+    local okFn, rf = pcall(function() return readfile end)
+    local okIs, isf = pcall(function() return isfile end)
+    if okFn and okIs and isf("nasa_hub_config.json") then
+        local ok, content = pcall(function() return rf("nasa_hub_config.json") end)
+        if ok and content then
+            local decOk, decoded = pcall(function()
+                return game:GetService("HttpService"):JSONDecode(content)
+            end)
+            if decOk and type(decoded) == "table" then data = decoded end
+        end
+    end
+    if type(data) == "table" then
+        for _, k in ipairs(CONFIG_KEYS) do
+            if data[k] ~= nil then States[k] = data[k] end
+        end
+    end
+end
+LoadConfig()
+
+-- // TEMA
 local Theme = {
     Bg          = Color3.fromRGB(11, 11, 14),
     TopBar      = Color3.fromRGB(13, 13, 17),
     Card        = Color3.fromRGB(20, 20, 24),
     CardStroke  = Color3.fromRGB(34, 34, 42),
     Control     = Color3.fromRGB(26, 26, 32),
+    ControlHov  = Color3.fromRGB(34, 34, 42),
     Divider     = Color3.fromRGB(30, 30, 38),
     Text        = Color3.fromRGB(240, 240, 246),
     TextDim     = Color3.fromRGB(145, 145, 160),
     TextMuted   = Color3.fromRGB(95, 95, 110),
     Green       = Color3.fromRGB(60, 200, 120),
     Yellow      = Color3.fromRGB(255, 200, 60),
+    Accent      = Color3.fromRGB(225, 225, 235),
 }
 
+-- // LIMPEZA ANTERIOR
 for _, name in ipairs({"CustomESP_Folder", "NASA_HUB_UI", "LootESP_Folder"}) do
     local old = game.CoreGui:FindFirstChild(name)
     if old then old:Destroy() end
@@ -78,6 +148,7 @@ local ESPFolder = Instance.new("Folder")
 ESPFolder.Name = "CustomESP_Folder"
 ESPFolder.Parent = game.CoreGui
 
+-- // HELPERS UI
 local function Corner(parent, r)
     local c = Instance.new("UICorner"); c.CornerRadius = UDim.new(0, r or 8); c.Parent = parent; return c
 end
@@ -100,29 +171,20 @@ end
 
 local function GetRoleInfo(player)
     local role = player:GetAttribute("Role")
-    if type(role) ~= "string" or role == "" then return "", States.RoleColors.default end
+    if type(role) ~= "string" or role == "" then return "", States.RoleColors.default, "All" end
     local r = role:lower()
-    if r == "criminal" or r == "bandido" then return "CRIMINAL", States.RoleColors.criminal
-    elseif r == "cop" or r == "police" or r == "policia" then return "POLICE", States.RoleColors.cop
-    elseif r == "civilian" or r == "civil" then return "CIVIL", States.RoleColors.civilian
-    else return string.upper(role), States.RoleColors.default end
+    if r == "criminal" or r == "bandido" then return "CRIMINAL", States.RoleColors.criminal, "Criminal"
+    elseif r == "cop" or r == "police" or r == "policia" then return "POLICE", States.RoleColors.cop, "Police"
+    elseif r == "civilian" or r == "civil" then return "CIVIL", States.RoleColors.civilian, "Civilian"
+    else return string.upper(role), States.RoleColors.default, "All" end
 end
 
 local function ColorToRGB(c) return math.floor(c.R * 255), math.floor(c.G * 255), math.floor(c.B * 255) end
-
-local function GetAdornmentSize(char)
-    local ok, size = pcall(function() return char:GetExtentsSize() end)
-    if ok and typeof(size) == "Vector3" then
-        return Vector3.new(math.clamp(size.X, 2, 8), math.clamp(size.Y, 4, 10), math.clamp(size.Z, 1.5, 6))
-    end
-    return Vector3.new(4, 6, 2)
-end
 
 local function GetHum(char)
     if not char then return nil end
     return char:FindFirstChildOfClass("Humanoid") or char:FindFirstChild("Humanoid")
 end
-
 local function GetRootPart(char)
     if not char then return nil end
     local root = char:FindFirstChild("HumanoidRootPart")
@@ -133,7 +195,6 @@ local function GetRootPart(char)
     if head and head:IsA("BasePart") then return head end
     return char:FindFirstChildWhichIsA("BasePart", true)
 end
-
 local function GetAnchorPart(char)
     if not char then return nil end
     local head = char:FindFirstChild("Head")
@@ -146,7 +207,7 @@ local function GetAnchorPart(char)
 end
 
 --=====================================================================
--- UI NASA HUB
+-- UI NASA HUB (RESPONSIVA)
 --=====================================================================
 local ScreenGui = Instance.new("ScreenGui")
 ScreenGui.Name = "NASA_HUB_UI"
@@ -156,10 +217,11 @@ ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 ScreenGui.DisplayOrder = 50
 
 local viewport = workspace.CurrentCamera.ViewportSize
-local WIN_W = math.min(460, math.floor(viewport.X * 0.9))
-local WIN_H = 390
+local WIN_W = math.clamp(math.floor(viewport.X * 0.90), 350, 470)
+local WIN_H = math.clamp(math.floor(viewport.Y * 0.82), 320, 440)
 
 local Main = Instance.new("Frame")
+Main.Name = "Main"
 Main.Size = UDim2.new(0, WIN_W, 0, WIN_H)
 Main.Position = UDim2.new(0.5, -WIN_W / 2, 0.5, -WIN_H / 2)
 Main.BackgroundColor3 = Theme.Bg
@@ -169,6 +231,26 @@ Main.ClipsDescendants = true
 Main.Parent = ScreenGui
 Corner(Main, 12)
 Stroke(Main, Color3.fromRGB(40, 40, 48), 1)
+
+local uiScale = Instance.new("UIScale")
+uiScale.Scale = 1
+uiScale.Parent = Main
+
+local function UpdateUIScale()
+    local vp = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize
+    if not vp then return end
+    local sx = vp.X / WIN_W
+    local sy = vp.Y / WIN_H
+    local scale = math.clamp(math.min(sx, sy) * 0.92, 0.65, 1)
+    uiScale.Scale = scale
+    -- posiciona ao centro considerando escala
+    local scaledW, scaledH = WIN_W * scale, WIN_H * scale
+    Main.Position = UDim2.new(0.5, -scaledW / 2, 0.5, -scaledH / 2)
+end
+UpdateUIScale()
+if workspace.CurrentCamera then
+    Bind(workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"), UpdateUIScale)
+end
 
 local TopBar = Instance.new("Frame")
 TopBar.Size = UDim2.new(1, 0, 0, 42)
@@ -186,44 +268,51 @@ Logo.BackgroundTransparency = 1; Logo.Font = Enum.Font.GothamBlack; Logo.TextSiz
 Logo.TextColor3 = Theme.Text; Logo.Text = "NH"; Logo.Parent = TopBar
 
 local Brand = Instance.new("TextLabel")
-Brand.Size = UDim2.new(0, 98, 1, 0); Brand.Position = UDim2.new(0, 44, 0, 0)
+Brand.Size = UDim2.new(0, 98, 1, 0); Brand.Position = UDim2.new(0, 42, 0, 0)
 Brand.BackgroundTransparency = 1; Brand.Font = Enum.Font.GothamBlack; Brand.TextSize = 14
 Brand.TextColor3 = Theme.Text; Brand.TextXAlignment = Enum.TextXAlignment.Left
 Brand.Text = "NASA HUB"; Brand.Parent = TopBar
 
 local Slash = Instance.new("TextLabel")
-Slash.Size = UDim2.new(0, 14, 1, 0); Slash.Position = UDim2.new(0, 138, 0, 0)
+Slash.Size = UDim2.new(0, 14, 1, 0); Slash.Position = UDim2.new(0, 134, 0, 0)
 Slash.BackgroundTransparency = 1; Slash.Font = Enum.Font.GothamMedium; Slash.TextSize = 13
 Slash.TextColor3 = Theme.TextMuted; Slash.Text = "/"; Slash.Parent = TopBar
 
 local GameTitle = Instance.new("TextLabel")
-GameTitle.Size = UDim2.new(0, 100, 1, 0); GameTitle.Position = UDim2.new(0, 150, 0, 0)
+GameTitle.Size = UDim2.new(0, 86, 1, 0); GameTitle.Position = UDim2.new(0, 146, 0, 0)
 GameTitle.BackgroundTransparency = 1; GameTitle.Font = Enum.Font.GothamMedium; GameTitle.TextSize = 12
 GameTitle.TextColor3 = Theme.TextDim; GameTitle.TextXAlignment = Enum.TextXAlignment.Left
 GameTitle.Text = "Custom ESP"; GameTitle.Parent = TopBar
 
 local VersionPill = Instance.new("Frame")
-VersionPill.Size = UDim2.new(0, 44, 0, 20); VersionPill.Position = UDim2.new(0, 254, 0.5, -10)
+VersionPill.Size = UDim2.new(0, 44, 0, 20); VersionPill.Position = UDim2.new(0, 232, 0.5, -10)
 VersionPill.BackgroundColor3 = Theme.Control; VersionPill.BorderSizePixel = 0; VersionPill.Parent = TopBar
 Corner(VersionPill, 6)
 local VersionTxt = Instance.new("TextLabel")
 VersionTxt.Size = UDim2.new(1, 0, 1, 0); VersionTxt.BackgroundTransparency = 1
 VersionTxt.Font = Enum.Font.GothamBold; VersionTxt.TextSize = 10; VersionTxt.TextColor3 = Theme.TextDim
-VersionTxt.Text = "v5.0"; VersionTxt.Parent = VersionPill
+VersionTxt.Text = "v6.0"; VersionTxt.Parent = VersionPill
 
 local StatusPill = Instance.new("Frame")
-StatusPill.Size = UDim2.new(0, 72, 0, 22); StatusPill.Position = UDim2.new(0, 304, 0.5, -11)
+StatusPill.Size = UDim2.new(0, 64, 0, 22); StatusPill.Position = UDim2.new(0, 280, 0.5, -11)
 StatusPill.BackgroundColor3 = Theme.Control; StatusPill.BorderSizePixel = 0; StatusPill.Parent = TopBar
 Corner(StatusPill, 11)
 local StatusDot = Instance.new("Frame")
-StatusDot.Size = UDim2.new(0, 6, 0, 6); StatusDot.Position = UDim2.new(0, 10, 0.5, -3)
+StatusDot.Size = UDim2.new(0, 6, 0, 6); StatusDot.Position = UDim2.new(0, 8, 0.5, -3)
 StatusDot.BackgroundColor3 = Theme.Green; StatusDot.BorderSizePixel = 0; StatusDot.Parent = StatusPill
 Corner(StatusDot, 3)
 local StatusTxt = Instance.new("TextLabel")
-StatusTxt.Size = UDim2.new(1, -18, 1, 0); StatusTxt.Position = UDim2.new(0, 20, 0, 0)
-StatusTxt.BackgroundTransparency = 1; StatusTxt.Font = Enum.Font.GothamBold; StatusTxt.TextSize = 11
+StatusTxt.Size = UDim2.new(1, -14, 1, 0); StatusTxt.Position = UDim2.new(0, 18, 0, 0)
+StatusTxt.BackgroundTransparency = 1; StatusTxt.Font = Enum.Font.GothamBold; StatusTxt.TextSize = 10
 StatusTxt.TextColor3 = Theme.Text; StatusTxt.TextXAlignment = Enum.TextXAlignment.Left
 StatusTxt.Text = "Active"; StatusTxt.Parent = StatusPill
+
+-- Stats compacto (FPS/Ping/Count)
+local StatsLbl = Instance.new("TextLabel")
+StatsLbl.Size = UDim2.new(0, 120, 1, 0); StatsLbl.Position = UDim2.new(1, -160, 0, 0)
+StatsLbl.BackgroundTransparency = 1; StatsLbl.Font = Enum.Font.GothamBold; StatsLbl.TextSize = 9
+StatsLbl.TextColor3 = Theme.TextMuted; StatsLbl.TextXAlignment = Enum.TextXAlignment.Right
+StatsLbl.Text = "FPS -- | --ms | 0p"; StatsLbl.Parent = TopBar
 
 local MinBtn = Instance.new("TextButton")
 MinBtn.Size = UDim2.new(0, 28, 0, 28); MinBtn.Position = UDim2.new(1, -34, 0.5, -14)
@@ -232,90 +321,161 @@ MinBtn.Font = Enum.Font.GothamBold; MinBtn.TextSize = 16; MinBtn.TextColor3 = Th
 MinBtn.AutoButtonColor = false; MinBtn.BorderSizePixel = 0; MinBtn.Parent = TopBar
 Corner(MinBtn, 7); Stroke(MinBtn, Theme.CardStroke, 1)
 
+-- TABS
+local TabBar = Instance.new("Frame")
+TabBar.Size = UDim2.new(1, -24, 0, 30); TabBar.Position = UDim2.new(0, 12, 0, 50)
+TabBar.BackgroundTransparency = 1; TabBar.Parent = Main
+local TabLayout = Instance.new("UIListLayout")
+TabLayout.FillDirection = Enum.FillDirection.Horizontal
+TabLayout.HorizontalAlignment = Enum.HorizontalAlignment.Left
+TabLayout.Padding = UDim.new(0, 6)
+TabLayout.Parent = TabBar
+
+local Pages = {}
+local TabButtons = {}
+local ActiveTab = "Players"
+
+local function SwitchTab(name)
+    ActiveTab = name
+    for _, p in pairs(Pages) do p.Visible = false end
+    if Pages[name] then Pages[name].Visible = true end
+    for k, b in pairs(TabButtons) do
+        if k == name then
+            b.BackgroundColor3 = Theme.Accent
+            b.TextColor3 = Theme.Bg
+        else
+            b.BackgroundColor3 = Theme.Control
+            b.TextColor3 = Theme.TextDim
+        end
+    end
+end
+
+local function CreateTabButton(name, order)
+    local btn = Instance.new("TextButton")
+    btn.Size = UDim2.new(0, 88, 1, 0)
+    btn.BackgroundColor3 = Theme.Control
+    btn.Text = name
+    btn.Font = Enum.Font.GothamBold
+    btn.TextSize = 11
+    btn.TextColor3 = Theme.TextDim
+    btn.AutoButtonColor = false
+    btn.BorderSizePixel = 0
+    btn.LayoutOrder = order
+    btn.Parent = TabBar
+    Corner(btn, 8); Stroke(btn, Theme.CardStroke, 1)
+    btn.MouseEnter:Connect(function()
+        if ActiveTab ~= name then btn.BackgroundColor3 = Theme.ControlHov end
+    end)
+    btn.MouseLeave:Connect(function()
+        if ActiveTab ~= name then btn.BackgroundColor3 = Theme.Control end
+    end)
+    btn.MouseButton1Click:Connect(function() SwitchTab(name) end)
+    TabButtons[name] = btn
+end
+
+CreateTabButton("Players", 1)
+CreateTabButton("Visuals", 2)
+CreateTabButton("Config", 3)
+
 local Content = Instance.new("Frame")
-Content.Size = UDim2.new(1, 0, 1, -42); Content.Position = UDim2.new(0, 0, 0, 42)
+Content.Size = UDim2.new(1, 0, 1, -88); Content.Position = UDim2.new(0, 0, 0, 88)
 Content.BackgroundTransparency = 1; Content.Parent = Main
 
-local Title = Instance.new("TextLabel")
-Title.Size = UDim2.new(1, -32, 0, 30); Title.Position = UDim2.new(0, 16, 0, 8)
-Title.BackgroundTransparency = 1; Title.Font = Enum.Font.GothamBlack; Title.TextSize = 20
-Title.TextColor3 = Theme.Text; Title.TextXAlignment = Enum.TextXAlignment.Left
-Title.Text = "ESP"; Title.Parent = Content
+local function CreatePage(name)
+    local page = Instance.new("Frame")
+    page.Name = name
+    page.Size = UDim2.new(1, 0, 1, 0)
+    page.BackgroundTransparency = 1
+    page.Visible = false
+    page.Parent = Content
+    Pages[name] = page
+    return page
+end
+local PagePlayers = CreatePage("Players")
+local PageVisuals = CreatePage("Visuals")
+local PageConfig  = CreatePage("Config")
 
-local SubTitle = Instance.new("TextLabel")
-SubTitle.Size = UDim2.new(1, -32, 0, 14); SubTitle.Position = UDim2.new(0, 16, 0, 36)
-SubTitle.BackgroundTransparency = 1; SubTitle.Font = Enum.Font.GothamBold; SubTitle.TextSize = 9
-SubTitle.TextColor3 = Theme.TextMuted; SubTitle.TextXAlignment = Enum.TextXAlignment.Left
-SubTitle.Text = "WALLHACK / VISUALS"; SubTitle.Parent = Content
+local function CreateScroll(parent)
+    local s = Instance.new("ScrollingFrame")
+    s.Size = UDim2.new(1, -20, 1, -12)
+    s.Position = UDim2.new(0, 10, 0, 6)
+    s.BackgroundTransparency = 1
+    s.BorderSizePixel = 0
+    s.ScrollBarThickness = 2
+    s.ScrollBarImageColor3 = Theme.TextMuted
+    s.AutomaticCanvasSize = Enum.AutomaticSize.Y
+    s.CanvasSize = UDim2.new(0, 0, 0, 0)
+    s.Parent = parent
+    local lay = Instance.new("UIListLayout")
+    lay.SortOrder = Enum.SortOrder.LayoutOrder
+    lay.Padding = UDim.new(0, 8)
+    lay.Parent = s
+    return s
+end
 
-local Scroll = Instance.new("ScrollingFrame")
-Scroll.Size = UDim2.new(1, -24, 1, -62); Scroll.Position = UDim2.new(0, 12, 0, 54)
-Scroll.BackgroundTransparency = 1; Scroll.BorderSizePixel = 0; Scroll.ScrollBarThickness = 0
-Scroll.AutomaticCanvasSize = Enum.AutomaticSize.Y; Scroll.CanvasSize = UDim2.new(0, 0, 0, 0)
-Scroll.Parent = Content
-local ScrollLayout = Instance.new("UIListLayout")
-ScrollLayout.SortOrder = Enum.SortOrder.LayoutOrder; ScrollLayout.Padding = UDim.new(0, 8); ScrollLayout.Parent = Scroll
+local ScrollPlayers = CreateScroll(PagePlayers)
+local ScrollVisuals = CreateScroll(PageVisuals)
+local ScrollConfig  = CreateScroll(PageConfig)
 
-local Card = Instance.new("Frame")
-Card.Size = UDim2.new(1, 0, 0, 0); Card.AutomaticSize = Enum.AutomaticSize.Y
-Card.BackgroundColor3 = Theme.Card; Card.BorderSizePixel = 0; Card.LayoutOrder = 1; Card.Parent = Scroll
-Corner(Card, 10); Stroke(Card, Theme.CardStroke, 1)
-local CardLayout = Instance.new("UIListLayout")
-CardLayout.SortOrder = Enum.SortOrder.LayoutOrder; CardLayout.Padding = UDim.new(0, 0); CardLayout.Parent = Card
+local function CreateCard(parent, titleText, order)
+    local card = Instance.new("Frame")
+    card.Size = UDim2.new(1, 0, 0, 0); card.AutomaticSize = Enum.AutomaticSize.Y
+    card.BackgroundColor3 = Theme.Card; card.BorderSizePixel = 0
+    card.LayoutOrder = order; card.Parent = parent
+    Corner(card, 10); Stroke(card, Theme.CardStroke, 1)
+    local cLay = Instance.new("UIListLayout")
+    cLay.SortOrder = Enum.SortOrder.LayoutOrder; cLay.Padding = UDim.new(0, 0); cLay.Parent = card
 
-local Header = Instance.new("Frame")
-Header.Size = UDim2.new(1, 0, 0, 40); Header.BackgroundTransparency = 1
-Header.LayoutOrder = 1; Header.Parent = Card
+    local header = Instance.new("Frame")
+    header.Size = UDim2.new(1, 0, 0, 38); header.BackgroundTransparency = 1
+    header.LayoutOrder = 1; header.Parent = card
 
-local HeaderDot = Instance.new("Frame")
-HeaderDot.Size = UDim2.new(0, 10, 0, 10); HeaderDot.Position = UDim2.new(0, 14, 0.5, -5)
-HeaderDot.BackgroundColor3 = Theme.Yellow; HeaderDot.BorderSizePixel = 0; HeaderDot.Rotation = 45
-HeaderDot.Parent = Header; Corner(HeaderDot, 2)
+    local hDot = Instance.new("Frame")
+    hDot.Size = UDim2.new(0, 8, 0, 8); hDot.Position = UDim2.new(0, 14, 0.5, -4)
+    hDot.BackgroundColor3 = Theme.Yellow; hDot.BorderSizePixel = 0; hDot.Rotation = 45
+    hDot.Parent = header; Corner(hDot, 2)
 
-local HeaderTitle = Instance.new("TextLabel")
-HeaderTitle.Size = UDim2.new(1, -50, 1, 0); HeaderTitle.Position = UDim2.new(0, 32, 0, 0)
-HeaderTitle.BackgroundTransparency = 1; HeaderTitle.Font = Enum.Font.GothamBold; HeaderTitle.TextSize = 12
-HeaderTitle.TextColor3 = Theme.Text; HeaderTitle.TextXAlignment = Enum.TextXAlignment.Left
-HeaderTitle.Text = "ESP / WALLHACK"; HeaderTitle.Parent = Header
+    local hTitle = Instance.new("TextLabel")
+    hTitle.Size = UDim2.new(1, -50, 1, 0); hTitle.Position = UDim2.new(0, 30, 0, 0)
+    hTitle.BackgroundTransparency = 1; hTitle.Font = Enum.Font.GothamBold; hTitle.TextSize = 12
+    hTitle.TextColor3 = Theme.Text; hTitle.TextXAlignment = Enum.TextXAlignment.Left
+    hTitle.Text = titleText; hTitle.Parent = header
 
-local ChevHolder = Instance.new("Frame")
-ChevHolder.Size = UDim2.new(0, 12, 0, 8); ChevHolder.Position = UDim2.new(1, -26, 0.5, -4)
-ChevHolder.BackgroundTransparency = 1; ChevHolder.Parent = Header
-local ChevL = Instance.new("Frame")
-ChevL.Size = UDim2.new(0, 7, 0, 1.5); ChevL.Position = UDim2.new(0, 0, 0, 1)
-ChevL.BackgroundColor3 = Theme.TextMuted; ChevL.BorderSizePixel = 0; ChevL.Rotation = 45
-ChevL.Parent = ChevHolder
-local ChevR = Instance.new("Frame")
-ChevR.Size = UDim2.new(0, 7, 0, 1.5); ChevR.Position = UDim2.new(0, 5, 0, 1)
-ChevR.BackgroundColor3 = Theme.TextMuted; ChevR.BorderSizePixel = 0; ChevR.Rotation = -45
-ChevR.Parent = ChevHolder
+    local chev = Instance.new("TextLabel")
+    chev.Size = UDim2.new(0, 20, 1, 0); chev.Position = UDim2.new(1, -26, 0, 0)
+    chev.BackgroundTransparency = 1; chev.Font = Enum.Font.GothamBold; chev.TextSize = 10
+    chev.TextColor3 = Theme.TextMuted; chev.Text = "v"; chev.Parent = header
 
-local Body = Instance.new("Frame")
-Body.Size = UDim2.new(1, 0, 0, 0); Body.AutomaticSize = Enum.AutomaticSize.Y
-Body.BackgroundTransparency = 1; Body.LayoutOrder = 2; Body.Parent = Card
-local BodyLayout = Instance.new("UIListLayout")
-BodyLayout.SortOrder = Enum.SortOrder.LayoutOrder; BodyLayout.Parent = Body
-Pad(Body, 0, 8, 12, 12)
+    local body = Instance.new("Frame")
+    body.Size = UDim2.new(1, 0, 0, 0); body.AutomaticSize = Enum.AutomaticSize.Y
+    body.BackgroundTransparency = 1; body.LayoutOrder = 2; body.Parent = card
+    local bLay = Instance.new("UIListLayout")
+    bLay.SortOrder = Enum.SortOrder.LayoutOrder; bLay.Parent = body
+    Pad(body, 0, 8, 12, 12)
 
-local HeaderBtn = Instance.new("TextButton")
-HeaderBtn.Size = UDim2.new(1, 0, 1, 0); HeaderBtn.BackgroundTransparency = 1; HeaderBtn.Text = ""
-HeaderBtn.Parent = Header
-HeaderBtn.MouseButton1Click:Connect(function()
-    Body.Visible = not Body.Visible
-    ChevHolder.Rotation = Body.Visible and 0 or 180
-end)
+    local hBtn = Instance.new("TextButton")
+    hBtn.Size = UDim2.new(1, 0, 1, 0); hBtn.BackgroundTransparency = 1; hBtn.Text = ""
+    hBtn.Parent = header
+    hBtn.MouseButton1Click:Connect(function()
+        body.Visible = not body.Visible
+        chev.Text = body.Visible and "v" or ">"
+    end)
 
-local function CreateDivider(order)
+    return body
+end
+
+local function CreateDivider(parent, order)
     local div = Instance.new("Frame")
     div.Size = UDim2.new(1, 0, 0, 1); div.BackgroundColor3 = Theme.Divider
-    div.BorderSizePixel = 0; div.LayoutOrder = order; div.Parent = Body
+    div.BorderSizePixel = 0; div.LayoutOrder = order; div.Parent = parent
     return div
 end
 
-local function CreateToggleRow(labelText, stateKey, order, callback)
+local function CreateToggleRow(parent, labelText, stateKey, order, callback)
     local row = Instance.new("Frame")
-    row.Size = UDim2.new(1, 0, 0, 36); row.BackgroundTransparency = 1
-    row.LayoutOrder = order; row.Parent = Body
+    row.Size = UDim2.new(1, 0, 0, 34); row.BackgroundTransparency = 1
+    row.LayoutOrder = order; row.Parent = parent
+
     local label = Instance.new("TextLabel")
     label.Size = UDim2.new(1, -56, 1, 0); label.BackgroundTransparency = 1
     label.Font = Enum.Font.GothamMedium; label.TextSize = 12; label.TextColor3 = Theme.Text
@@ -343,38 +503,258 @@ local function CreateToggleRow(labelText, stateKey, order, callback)
         end
     end
     apply(States[stateKey])
+
     pill.MouseButton1Click:Connect(function()
-        local nv = not States[stateKey]; States[stateKey] = nv; apply(nv)
+        local nv = not States[stateKey]
+        States[stateKey] = nv
+        apply(nv)
         if callback then callback(nv) end
     end)
     return row
 end
 
-CreateToggleRow("Enable ESP", "Enabled", 1, function(on)
+local function CreateSliderRow(parent, labelText, stateKey, minVal, maxVal, step, order, callback, formatFn)
+    local row = Instance.new("Frame")
+    row.Size = UDim2.new(1, 0, 0, 46); row.BackgroundTransparency = 1
+    row.LayoutOrder = order; row.Parent = parent
+
+    local label = Instance.new("TextLabel")
+    label.Size = UDim2.new(1, -60, 0, 18); label.BackgroundTransparency = 1
+    label.Font = Enum.Font.GothamMedium; label.TextSize = 12; label.TextColor3 = Theme.Text
+    label.TextXAlignment = Enum.TextXAlignment.Left; label.Text = labelText; label.Parent = row
+
+    local valLbl = Instance.new("TextLabel")
+    valLbl.Size = UDim2.new(0, 60, 0, 18); valLbl.Position = UDim2.new(1, -60, 0, 0)
+    valLbl.BackgroundTransparency = 1; valLbl.Font = Enum.Font.GothamBold; valLbl.TextSize = 11
+    valLbl.TextColor3 = Theme.Accent; valLbl.TextXAlignment = Enum.TextXAlignment.Right
+    valLbl.Parent = row
+
+    local track = Instance.new("Frame")
+    track.Size = UDim2.new(1, 0, 0, 6); track.Position = UDim2.new(0, 0, 0, 26)
+    track.BackgroundColor3 = Theme.Control; track.BorderSizePixel = 0; track.Parent = row
+    Corner(track, 3)
+
+    local fill = Instance.new("Frame")
+    fill.Size = UDim2.new(0, 0, 1, 0); fill.BackgroundColor3 = Theme.Accent
+    fill.BorderSizePixel = 0; fill.Parent = track; Corner(fill, 3)
+
+    local knob = Instance.new("Frame")
+    knob.Size = UDim2.new(0, 12, 0, 12); knob.AnchorPoint = Vector2.new(0.5, 0.5)
+    knob.Position = UDim2.new(0, 0, 0.5, 0); knob.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+    knob.BorderSizePixel = 0; knob.Parent = track; Corner(knob, 6)
+
+    local function fmt(v)
+        if formatFn then return formatFn(v) end
+        return tostring(v)
+    end
+    local function applyValue(v, silent)
+        v = math.clamp(v, minVal, maxVal)
+        States[stateKey] = v
+        local alpha = (maxVal > minVal) and ((v - minVal) / (maxVal - minVal)) or 0
+        fill.Size = UDim2.new(alpha, 0, 1, 0)
+        knob.Position = UDim2.new(alpha, 0, 0.5, 0)
+        valLbl.Text = fmt(v)
+        if not silent and callback then callback(v) end
+    end
+    applyValue(States[stateKey] or minVal, true)
+
+    local dragging = false
+    local function updateFromInput(input)
+        local relX = (input.Position.X - track.AbsolutePosition.X) / math.max(track.AbsoluteSize.X, 1)
+        relX = math.clamp(relX, 0, 1)
+        local raw = minVal + relX * (maxVal - minVal)
+        if step and step > 0 then raw = math.floor(raw / step + 0.5) * step end
+        applyValue(raw)
+    end
+
+    track.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+            updateFromInput(input)
+        end
+    end)
+    Bind(UserInputService.InputChanged, function(input)
+        if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+            updateFromInput(input)
+        end
+    end)
+    Bind(UserInputService.InputEnded, function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = false
+        end
+    end)
+
+    return row
+end
+
+local function CreateDropdownRow(parent, labelText, stateKey, options, order, callback)
+    local row = Instance.new("Frame")
+    row.Size = UDim2.new(1, 0, 0, 34); row.BackgroundTransparency = 1
+    row.LayoutOrder = order; row.Parent = parent
+
+    local label = Instance.new("TextLabel")
+    label.Size = UDim2.new(0.45, 0, 1, 0); label.BackgroundTransparency = 1
+    label.Font = Enum.Font.GothamMedium; label.TextSize = 12; label.TextColor3 = Theme.Text
+    label.TextXAlignment = Enum.TextXAlignment.Left; label.Text = labelText; label.Parent = row
+
+    local box = Instance.new("TextButton")
+    box.Size = UDim2.new(0, 130, 0, 24); box.Position = UDim2.new(1, -130, 0.5, -12)
+    box.BackgroundColor3 = Theme.Control; box.Text = tostring(States[stateKey] or options[1])
+    box.Font = Enum.Font.GothamBold; box.TextSize = 11; box.TextColor3 = Theme.Text
+    box.TextXAlignment = Enum.TextXAlignment.Left; box.AutoButtonColor = false
+    box.BorderSizePixel = 0; box.Parent = row; Corner(box, 7); Stroke(box, Theme.CardStroke, 1)
+    Pad(box, 0, 0, 8, 20)
+
+    local chev = Instance.new("TextLabel")
+    chev.Size = UDim2.new(0, 16, 1, 0); chev.Position = UDim2.new(1, -18, 0, 0)
+    chev.BackgroundTransparency = 1; chev.Font = Enum.Font.GothamBold; chev.TextSize = 9
+    chev.TextColor3 = Theme.TextMuted; chev.Text = "v"; chev.Parent = box
+
+    local popup = Instance.new("Frame")
+    popup.Size = UDim2.new(0, 130, 0, #options * 26 + 6)
+    popup.BackgroundColor3 = Theme.Card; popup.BorderSizePixel = 0
+    popup.Visible = false; popup.ZIndex = 120; popup.Parent = ScreenGui
+    Corner(popup, 8); Stroke(popup, Theme.CardStroke, 1)
+    local pLay = Instance.new("UIListLayout")
+    pLay.Padding = UDim.new(0, 2); pLay.Parent = popup
+    Pad(popup, 3, 3, 4, 4)
+
+    for i, opt in ipairs(options) do
+        local item = Instance.new("TextButton")
+        item.Size = UDim2.new(1, 0, 0, 24); item.BackgroundColor3 = Theme.Control
+        item.Text = tostring(opt); item.Font = Enum.Font.GothamMedium; item.TextSize = 11
+        item.TextColor3 = Theme.Text; item.TextXAlignment = Enum.TextXAlignment.Left
+        item.AutoButtonColor = false; item.BorderSizePixel = 0; item.LayoutOrder = i
+        item.Parent = popup; Corner(item, 5); Pad(item, 0, 0, 6, 4)
+        item.MouseEnter:Connect(function() item.BackgroundColor3 = Theme.ControlHov end)
+        item.MouseLeave:Connect(function() item.BackgroundColor3 = Theme.Control end)
+        item.MouseButton1Click:Connect(function()
+            States[stateKey] = opt
+            box.Text = tostring(opt)
+            popup.Visible = false
+            if callback then callback(opt) end
+        end)
+    end
+
+    box.MouseButton1Click:Connect(function()
+        popup.Position = UDim2.new(0, box.AbsolutePosition.X, 0, box.AbsolutePosition.Y + 26)
+        popup.Visible = not popup.Visible
+    end)
+
+    Bind(UserInputService.InputBegan, function(input, processed)
+        if processed then return end
+        if popup.Visible then
+            local mp = input.Position
+            local pos, size = popup.AbsolutePosition, popup.AbsoluteSize
+            if not (mp.X >= pos.X and mp.X <= pos.X + size.X and mp.Y >= pos.Y and mp.Y <= pos.Y + size.Y)
+            and not (mp.X >= box.AbsolutePosition.X and mp.X <= box.AbsolutePosition.X + box.AbsoluteSize.X
+                and mp.Y >= box.AbsolutePosition.Y and mp.Y <= box.AbsolutePosition.Y + box.AbsoluteSize.Y) then
+                popup.Visible = false
+            end
+        end
+    end)
+
+    return row
+end
+
+local function CreateButtonRow(parent, labelText, order, callback)
+    local btn = Instance.new("TextButton")
+    btn.Size = UDim2.new(1, 0, 0, 30); btn.BackgroundColor3 = Theme.Control
+    btn.Text = labelText; btn.Font = Enum.Font.GothamBold; btn.TextSize = 11
+    btn.TextColor3 = Theme.Text; btn.AutoButtonColor = false; btn.BorderSizePixel = 0
+    btn.LayoutOrder = order; btn.Parent = parent; Corner(btn, 7); Stroke(btn, Theme.CardStroke, 1)
+    btn.MouseEnter:Connect(function() btn.BackgroundColor3 = Theme.ControlHov end)
+    btn.MouseLeave:Connect(function() btn.BackgroundColor3 = Theme.Control end)
+    btn.MouseButton1Click:Connect(function() if callback then callback() end end)
+    return btn
+end
+
+-- ====================================================================
+-- PÁGINA PLAYERS
+-- ====================================================================
+local BodyMain = CreateCard(ScrollPlayers, "ESP / WALLHACK", 1)
+CreateToggleRow(BodyMain, "Enable ESP  [RShift]", "Enabled", 1, function(on)
     StatusTxt.Text = on and "Active" or "Idle"
     StatusDot.BackgroundColor3 = on and Theme.Green or Theme.TextMuted
 end)
-CreateDivider(2)
-CreateToggleRow("3D Highlight (31 max)", "ShowHighlight", 3)
-CreateDivider(4)
-CreateToggleRow("Overflow Adornment (32+)", "ShowAdornment", 5)
-CreateDivider(6)
-CreateToggleRow("Show Role Tag", "ShowRole", 7)
-CreateDivider(8)
-CreateToggleRow("Show Health Bar", "ShowHealth", 9)
-CreateDivider(10)
-CreateToggleRow("Show Armor Bar", "ShowArmor", 11)
-CreateDivider(12)
-CreateToggleRow("Show Distance", "ShowDistance", 13)
+CreateDivider(BodyMain, 2)
+CreateToggleRow(BodyMain, "3D Highlight (31 max)", "ShowHighlight", 3)
+CreateDivider(BodyMain, 4)
+CreateToggleRow(BodyMain, "Overflow Adornment (32+)", "ShowAdornment", 5)
+CreateDivider(BodyMain, 6)
+CreateToggleRow(BodyMain, "Show Role Tag", "ShowRole", 7)
+CreateDivider(BodyMain, 8)
+CreateToggleRow(BodyMain, "Show Health Bar", "ShowHealth", 9)
+CreateDivider(BodyMain, 10)
+CreateToggleRow(BodyMain, "Show Armor Bar", "ShowArmor", 11)
+CreateDivider(BodyMain, 12)
+CreateToggleRow(BodyMain, "Show Distance", "ShowDistance", 13)
 
--- // OFF-WORLD / MAPA
+local BodyFilters = CreateCard(ScrollPlayers, "FILTERS", 2)
+CreateDropdownRow(BodyFilters, "Role Filter", "RoleFilter", {"All", "Police", "Criminal", "Civilian"}, 1)
+CreateDivider(BodyFilters, 2)
+CreateSliderRow(BodyFilters, "Max Distance (0 = all)", "MaxDistance", 0, 2000, 50, 3, nil,
+    function(v) return v == 0 and "All" or (math.floor(v) .. "m") end)
+CreateDivider(BodyFilters, 4)
+CreateToggleRow(BodyFilters, "Show Wanted Only", "WantedOnly", 5)
+CreateDivider(BodyFilters, 6)
+CreateToggleRow(BodyFilters, "Hide Dead Players", "HideDead", 7)
+CreateDivider(BodyFilters, 8)
+CreateToggleRow(BodyFilters, "Show Off-World List", "ShowOffWorld", 9)
+
+-- ====================================================================
+-- PÁGINA VISUALS
+-- ====================================================================
+local BodyVis = CreateCard(ScrollVisuals, "TAG / HIGHLIGHT", 1)
+CreateDropdownRow(BodyVis, "Highlight Color", "ColorMode", {"Role Color", "Yellow", "White", "Purple", "Cyan"}, 1)
+CreateDivider(BodyVis, 2)
+CreateSliderRow(BodyVis, "Fill Transparency", "FillTransparency", 0.10, 0.90, 0.05, 3, nil,
+    function(v) return string.format("%.2f", v) end)
+CreateDivider(BodyVis, 4)
+CreateSliderRow(BodyVis, "Tag Scale", "TagScale", 0.7, 1.5, 0.1, 5, nil,
+    function(v) return string.format("%.1fx", v) end)
+
+-- ====================================================================
+-- PÁGINA CONFIG
+-- ====================================================================
+local BodyCfg = CreateCard(ScrollConfig, "SYSTEM", 1)
+CreateToggleRow(BodyCfg, "Adaptive Perf Mode", "PerfMode", 1)
+CreateDivider(BodyCfg, 2)
+CreateSliderRow(BodyCfg, "Update Rate", "UpdateRate", 0.05, 0.50, 0.05, 3, nil,
+    function(v) return string.format("%.0f Hz", 1 / v) end)
+CreateDivider(BodyCfg, 4)
+CreateButtonRow(BodyCfg, "Save Config", 5, function()
+    SaveConfig()
+    print("[NASA HUB] Config salva.")
+end)
+CreateDivider(BodyCfg, 6)
+CreateButtonRow(BodyCfg, "Reset Defaults", 7, function()
+    States.MaxDistance = 0
+    States.UpdateRate = 0.1
+    States.FillTransparency = 0.30
+    States.TagScale = 1.0
+    States.RoleFilter = "All"
+    States.ColorMode = "Role Color"
+    print("[NASA HUB] Defaults restaurados (re-execute para aplicar visual).")
+end)
+
+local InfoLbl = Instance.new("TextLabel")
+InfoLbl.Size = UDim2.new(1, 0, 0, 40); InfoLbl.BackgroundTransparency = 1
+InfoLbl.Font = Enum.Font.GothamMedium; InfoLbl.TextSize = 10; InfoLbl.TextColor3 = Theme.TextMuted
+InfoLbl.TextWrapped = true; InfoLbl.TextXAlignment = Enum.TextXAlignment.Left
+InfoLbl.LayoutOrder = 8; InfoLbl.Parent = BodyCfg
+InfoLbl.Text = "RShift: Toggle ESP | Insert: Minimizar\nHighlights: 31 (limite Roblox) + Overflow Adornment"
+
+SwitchTab("Players")
+
+-- // OFF-WORLD LIST
 local OffWorldFrame = Instance.new("Frame")
 OffWorldFrame.Name = "OffWorld"
 OffWorldFrame.Position = UDim2.new(0, 8, 0, 8)
-OffWorldFrame.Size = UDim2.new(0, 270, 0, 0)
+OffWorldFrame.Size = UDim2.new(0, 260, 0, 0)
 OffWorldFrame.AutomaticSize = Enum.AutomaticSize.Y
 OffWorldFrame.BackgroundColor3 = Theme.Card
-OffWorldFrame.BackgroundTransparency = 0.2
+OffWorldFrame.BackgroundTransparency = 0.25
 OffWorldFrame.BorderSizePixel = 0
 OffWorldFrame.Active = false
 OffWorldFrame.Visible = false
@@ -386,7 +766,7 @@ Pad(OffWorldFrame, 5, 5, 7, 7)
 local offTitle = Instance.new("TextLabel")
 offTitle.Size = UDim2.new(1, 0, 0, 14); offTitle.BackgroundTransparency = 1
 offTitle.Font = Enum.Font.GothamBold; offTitle.TextSize = 9; offTitle.TextColor3 = Theme.TextMuted
-offTitle.TextXAlignment = Enum.TextXAlignment.Left; offTitle.Text = "SEM CORPO 3D / MAPA / OUT"
+offTitle.TextXAlignment = Enum.TextXAlignment.Left; offTitle.Text = "OFF-WORLD / MAPA"
 offTitle.LayoutOrder = 1; offTitle.Parent = OffWorldFrame
 local offList = Instance.new("TextLabel")
 offList.Size = UDim2.new(1, 0, 0, 0); offList.AutomaticSize = Enum.AutomaticSize.Y
@@ -395,9 +775,10 @@ offList.TextColor3 = Theme.Text; offList.RichText = true; offList.TextWrapped = 
 offList.TextXAlignment = Enum.TextXAlignment.Left; offList.LayoutOrder = 2; offList.Parent = OffWorldFrame
 
 --=====================================================================
--- SISTEMA ESP OTIMIZADO
+-- SISTEMA ESP (COM CACHE DE ATRIBUTOS E PARTES)
 --=====================================================================
 local ESPData = {}
+local PlayerCache = {} -- player -> {roleRaw, roleText, roleColor, roleRGBStr, wanted, outWorld, regionMap, armor, armorMax, healthPct}
 local NameToPlayer = {}
 local UserIdToPlayer = {}
 
@@ -407,6 +788,33 @@ local function RefreshPlayerMaps()
         NameToPlayer[p.Name] = p
         if p.DisplayName then NameToPlayer[p.DisplayName] = p end
         UserIdToPlayer[p.UserId] = p
+    end
+end
+
+local function UpdatePlayerCache(player)
+    local c = PlayerCache[player]
+    if not c then
+        c = {}
+        PlayerCache[player] = c
+    end
+    local roleText, roleColor, roleGroup = GetRoleInfo(player)
+    c.roleText = roleText
+    c.roleColor = roleColor
+    c.roleGroup = roleGroup
+    c.roleR, c.roleG, c.roleB = ColorToRGB(roleColor)
+    c.roleRGBStr = string.format("%d,%d,%d", c.roleR, c.roleG, c.roleB)
+    c.wanted = tonumber(player:GetAttribute("Wanted")) or 0
+    c.outWorld = player:GetAttribute("OutOfWorld") == true
+    c.regionMap = player:GetAttribute("RegionMap") == true
+    c.healthPct = tonumber(player:GetAttribute("HealthPct")) or 0
+end
+
+local function HookPlayerAttributes(player)
+    UpdatePlayerCache(player)
+    for _, attr in ipairs({"Role", "Wanted", "OutOfWorld", "RegionMap", "HealthPct"}) do
+        Bind(player:GetAttributeChangedSignal(attr), function()
+            if IsAliveGen() then UpdatePlayerCache(player) end
+        end)
     end
 end
 
@@ -434,8 +842,7 @@ local function MakeBar(parent, fillColor, order)
     bar.LayoutOrder = order
     bar.ClipsDescendants = true
     bar.Parent = parent
-    Corner(bar, 2)
-    Stroke(bar, States.BarBorderColor, 1, 0.35)
+    Corner(bar, 2); Stroke(bar, States.BarBorderColor, 1, 0.35)
 
     local fill = Instance.new("Frame")
     fill.Size = UDim2.new(0, 0, 1, 0)
@@ -455,7 +862,6 @@ local function MakeBar(parent, fillColor, order)
     lbl.Text = ""
     lbl.ZIndex = 2
     lbl.Parent = bar
-
     return bar, fill, lbl
 end
 
@@ -475,7 +881,7 @@ local function CreateESP(player, char)
     local highlight = Instance.new("Highlight")
     highlight.Name = "ESP_Highlight"; highlight.Adornee = char
     highlight.FillColor = States.NameColor; highlight.OutlineColor = States.NameColor
-    highlight.FillTransparency = States.HighlightFillTransparency
+    highlight.FillTransparency = States.FillTransparency
     highlight.OutlineTransparency = 0
     highlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop; highlight.Enabled = false
     highlight.Parent = ESPFolder
@@ -502,55 +908,65 @@ local function CreateESP(player, char)
     layout.Parent = holder
 
     local topLbl = Instance.new("TextLabel")
-    topLbl.Size = UDim2.new(1, 0, 0, 8)
-    topLbl.BackgroundTransparency = 1
-    topLbl.Font = Enum.Font.GothamBold
-    topLbl.TextSize = 6
-    topLbl.TextStrokeColor3 = Color3.fromRGB(0, 0, 0)
-    topLbl.TextStrokeTransparency = 0.25
-    topLbl.RichText = true
-    topLbl.LayoutOrder = 1
-    topLbl.Parent = holder
+    topLbl.Size = UDim2.new(1, 0, 0, 8); topLbl.BackgroundTransparency = 1
+    topLbl.Font = Enum.Font.GothamBold; topLbl.TextSize = 6
+    topLbl.TextStrokeColor3 = Color3.fromRGB(0, 0, 0); topLbl.TextStrokeTransparency = 0.25
+    topLbl.RichText = true; topLbl.LayoutOrder = 1; topLbl.Parent = holder
 
     local nameLbl = Instance.new("TextLabel")
-    nameLbl.Size = UDim2.new(1, 0, 0, 10)
-    nameLbl.BackgroundTransparency = 1
-    nameLbl.Font = Enum.Font.GothamBlack
-    nameLbl.TextScaled = true
-    nameLbl.TextColor3 = States.NameColor
-    nameLbl.TextStrokeColor3 = Color3.fromRGB(0, 0, 0)
-    nameLbl.TextStrokeTransparency = 0.3
-    nameLbl.TextTruncate = Enum.TextTruncate.AtEnd
-    nameLbl.Text = player.Name
-    nameLbl.LayoutOrder = 2
-    nameLbl.Parent = holder
+    nameLbl.Size = UDim2.new(1, 0, 0, 10); nameLbl.BackgroundTransparency = 1
+    nameLbl.Font = Enum.Font.GothamBlack; nameLbl.TextScaled = true; nameLbl.TextColor3 = States.NameColor
+    nameLbl.TextStrokeColor3 = Color3.fromRGB(0, 0, 0); nameLbl.TextStrokeTransparency = 0.3
+    nameLbl.TextTruncate = Enum.TextTruncate.AtEnd; nameLbl.Text = player.Name
+    nameLbl.LayoutOrder = 2; nameLbl.Parent = holder
     local nameC = Instance.new("UITextSizeConstraint")
-    nameC.MaxTextSize = 9
-    nameC.MinTextSize = 6
-    nameC.Parent = nameLbl
+    nameC.MaxTextSize = 9; nameC.MinTextSize = 6; nameC.Parent = nameLbl
 
     local hpBar, hpFill, hpLbl = MakeBar(holder, States.HealthColor, 3)
     local armorBar, armorFill, armorLbl = MakeBar(holder, States.ArmorColor, 4)
 
-    ESPData[player] = {
+    local data = {
         char = char, bb = bb, highlight = highlight, adornment = nil,
         topLbl = topLbl, nameLbl = nameLbl,
         hpBar = hpBar, hpFill = hpFill, hpLbl = hpLbl,
         armorBar = armorBar, armorFill = armorFill, armorLbl = armorLbl,
-        -- caches para evitar escritas redundantes
-        cachedRoleRaw = nil, roleText = "", roleColor = States.RoleColors.default,
+        root = nil, head = nil, hum = nil,
         lastHighlightColor = nil, highlightEnabled = false,
         lastTopText = nil,
         lastHpText = nil, lastHpRatio = -1,
         lastArmorText = nil, lastArmorRatio = -1,
         wasVisible = false,
+        adornmentSize = nil,
+        lastSizeCheck = 0,
     }
+    ESPData[player] = data
+
+    -- Atualiza partes cacheadas quando o char muda
+    data.root = GetRootPart(char)
+    data.head = char:FindFirstChild("Head")
+    data.hum = GetHum(char)
+
+    Bind(char.ChildAdded, function(inst)
+        if not ESPData[player] or ESPData[player].char ~= char then return end
+        if inst.Name == "HumanoidRootPart" and inst:IsA("BasePart") then
+            data.root = inst
+            if bb.Adornee == nil or not bb.Adornee.Parent then bb.Adornee = data.head or data.root end
+        elseif inst.Name == "Head" and inst:IsA("BasePart") then
+            data.head = inst
+            if bb.Adornee == nil or not bb.Adornee.Parent then bb.Adornee = inst end
+        elseif inst:IsA("Humanoid") then
+            data.hum = inst
+        end
+    end)
 end
 
 local function HookPlayer(player)
     if player == LocalPlayer then return end
+    HookPlayerAttributes(player)
     Bind(player.CharacterAdded, function(char)
+        if not IsAliveGen() then return end
         task.delay(0.15, function()
+            if not IsAliveGen() then return end
             if char and char:IsDescendantOf(workspace) then
                 local existing = ESPData[player]
                 if not existing or existing.char ~= char then
@@ -568,12 +984,14 @@ Bind(Players.PlayerAdded, function(p)
 end)
 for _, p in ipairs(Players:GetPlayers()) do HookPlayer(p) end
 Bind(Players.PlayerRemoving, function(p)
-    RemoveESP(p); RefreshPlayerMaps()
+    RemoveESP(p)
+    PlayerCache[p] = nil
+    RefreshPlayerMaps()
 end)
 RefreshPlayerMaps()
 
--- ChildAdded no Workspace (só filhos diretos — barato)
 Bind(workspace.ChildAdded, function(inst)
+    if not IsAliveGen() then return end
     if inst:IsA("Model") and inst:FindFirstChildOfClass("Humanoid") then
         local p = MatchModelToPlayer(inst)
         if p and p ~= LocalPlayer then
@@ -589,7 +1007,6 @@ local function RefreshCharacters()
     RefreshPlayerMaps()
 
     local found = {}
-    -- Apenas filhos diretos do workspace (os models de player ficam aqui)
     for _, child in ipairs(workspace:GetChildren()) do
         if child:IsA("Model") and child:FindFirstChildOfClass("Humanoid") then
             local p = MatchModelToPlayer(child)
@@ -616,28 +1033,30 @@ local function RefreshCharacters()
     end
 
     -- OFF-WORLD
+    if not States.ShowOffWorld then
+        if OffWorldFrame.Visible then OffWorldFrame.Visible = false end
+        return
+    end
+
     local offEntries = {}
     for _, player in ipairs(Players:GetPlayers()) do
         if player ~= LocalPlayer and not ESPData[player] then
-            local roleText, roleColor = GetRoleInfo(player)
-            local r, g, b = ColorToRGB(roleColor)
-            local hpPct = tonumber(player:GetAttribute("HealthPct")) or 0
+            local c = PlayerCache[player] or {}
+            local hpPct = c.healthPct or 0
             local armor, armorMax = GetArmor(nil, player)
-            local wanted = tonumber(player:GetAttribute("Wanted")) or 0
-            local isMap = player:GetAttribute("OutOfWorld") == true
-                or player:GetAttribute("RegionMap") == true
+            local wanted = c.wanted or 0
+            local isMap = c.outWorld or c.regionMap
             local tag = isMap and "MAPA" or "SEM CORPO"
             local wantedStr = (wanted > 0)
-                and string.format(' <font color="rgb(255,60,60)">[W%d]</font>', wanted)
-                or ""
+                and string.format(' <font color="rgb(255,60,60)">[W%d]</font>', wanted) or ""
             local armorStr = (armorMax > 0)
-                and string.format("ARM %d/%d", math.floor(armor + 0.5), math.floor(armorMax + 0.5))
-                or "ARM 0"
+                and string.format("ARM %d/%d", math.floor(armor + 0.5), math.floor(armorMax + 0.5)) or "ARM 0"
             offEntries[#offEntries + 1] = {
                 wanted = wanted,
                 text = string.format(
-                    '<font color="rgb(%d,%d,%d)">●</font> <b>%s</b> <font color="rgb(%d,%d,%d)">%s</font> [%s] HP%.0f%% %s%s',
-                    r, g, b, player.Name, r, g, b, roleText, tag, hpPct * 100, armorStr, wantedStr)
+                    '<font color="rgb(%s)">●</font> <b>%s</b> <font color="rgb(%s)">%s</font> [%s] HP%.0f%% %s%s',
+                    c.roleRGBStr or "205,215,255", player.Name,
+                    c.roleRGBStr or "205,215,255", c.roleText or "", tag, hpPct * 100, armorStr, wantedStr)
             }
         end
     end
@@ -655,21 +1074,68 @@ local function RefreshCharacters()
 end
 
 --=====================================================================
--- LOOP PRINCIPAL OTIMIZADO
+-- LOOP PRINCIPAL
 --=====================================================================
 local lastUpdate = 0
 local lastRefresh = 0
+local lastStats = 0
 local visibleList = {}
+local lastEnabled = States.Enabled
+local activeESPCount = 0
+
+local function DisableAllVisuals()
+    for _, d in pairs(ESPData) do
+        if d.bb and d.bb.Enabled then d.bb.Enabled = false end
+        if d.highlight and d.highlightEnabled then
+            d.highlight.Enabled = false; d.highlightEnabled = false
+        end
+        if d.adornment and d.adornment.Enabled then d.adornment.Enabled = false end
+        d.wasVisible = false
+    end
+end
 
 Bind(RunService.Heartbeat, function()
+    if not IsAliveGen() then return end
     local now = os.clock()
 
-    if now - lastRefresh >= 1.0 then
+    -- Stats no topo (1 Hz)
+    if now - lastStats >= 1.0 then
+        lastStats = now
+        local fps = 0
+        pcall(function()
+            local ft = Stats.PerformanceStats.FrameTime:GetValue()
+            if ft > 0 then fps = math.floor(1000 / ft + 0.5) end
+        end)
+        local ping = 0
+        pcall(function()
+            ping = math.floor(Stats.Network.ServerStatsItem["Data Ping"]:GetValue() + 0.5)
+        end)
+        StatsLbl.Text = string.format("FPS %d | %dms | %dp", fps, ping, #Players:GetPlayers())
+    end
+
+    -- Refresh de personagens (1s, ou 2s se performance mode + minimizado)
+    local refreshInterval = (States.PerfMode and not Main.Visible) and 2.0 or 1.0
+    if now - lastRefresh >= refreshInterval then
         lastRefresh = now
         RefreshCharacters()
     end
 
-    if now - lastUpdate < States.UpdateRate then return end
+    -- Early exit se desligado
+    if not States.Enabled then
+        if lastEnabled then
+            DisableAllVisuals()
+            lastEnabled = false
+        end
+        return
+    end
+    lastEnabled = true
+
+    -- Adaptive rate: minimizado = 2 Hz; aberto = States.UpdateRate
+    local rate = States.UpdateRate
+    if States.PerfMode and not Main.Visible then
+        rate = math.max(rate, 0.5)
+    end
+    if now - lastUpdate < rate then return end
     lastUpdate = now
 
     local myChar = LocalPlayer.Character
@@ -677,39 +1143,70 @@ Bind(RunService.Heartbeat, function()
     local myPos  = myRoot and myRoot.Position
 
     table.clear(visibleList)
+    activeESPCount = 0
 
-    -- 1) Avalia visibilidade e coleta
+    -- 1) Coleta visíveis
     for player, d in pairs(ESPData) do
         local char = d.char
         if player.Parent and char and char:IsDescendantOf(workspace) then
-            local root = GetRootPart(char)
-            local visible = States.Enabled and (root ~= nil)
-            if visible then
-                local hum = GetHum(char)
+            -- valida root cacheado (barato)
+            if not (d.root and d.root.Parent == char) then
+                d.root = GetRootPart(char)
+            end
+            local root = d.root
+            if root then
+                local c = PlayerCache[player]
+                if not c then UpdatePlayerCache(player); c = PlayerCache[player] end
+
+                local pass = true
+                if States.RoleFilter ~= "All" and c.roleGroup ~= States.RoleFilter then pass = false end
+                if pass and States.WantedOnly and c.wanted <= 0 then pass = false end
+
                 local dist = (myPos and root) and (myPos - root.Position).Magnitude or math.huge
-                visibleList[#visibleList + 1] = {
-                    player = player, data = d, dist = dist,
-                    char = char, hum = hum, root = root
-                }
-            else
-                if d.wasVisible then
-                    d.bb.Enabled = false
-                    if d.highlight then d.highlight.Enabled = false end
-                    if d.adornment then d.adornment.Enabled = false end
-                    d.wasVisible = false
+                if pass and States.MaxDistance > 0 and dist > States.MaxDistance then pass = false end
+
+                if pass then
+                    if not d.hum or d.hum.Parent ~= char then d.hum = GetHum(char) end
+                    local hum = d.hum
+                    if States.HideDead and hum and hum.Health <= 0 then pass = false end
+
+                    if pass then
+                        visibleList[#visibleList + 1] = {
+                            player = player, data = d, dist = dist,
+                            char = char, hum = hum, root = root, cache = c
+                        }
+                        activeESPCount += 1
+                    end
                 end
             end
-        else
-            if d.wasVisible then
-                d.bb.Enabled = false
-                if d.highlight then d.highlight.Enabled = false end
-                if d.adornment then d.adornment.Enabled = false end
-                d.wasVisible = false
+
+            if not d.wasVisible then
+                -- nada
             end
+        elseif d.wasVisible then
+            d.bb.Enabled = false
+            if d.highlight and d.highlightEnabled then d.highlight.Enabled = false; d.highlightEnabled = false end
+            if d.adornment and d.adornment.Enabled then d.adornment.Enabled = false end
+            d.wasVisible = false
         end
     end
 
     table.sort(visibleList, function(a, b) return a.dist < b.dist end)
+
+    -- Marca quem saiu da lista de visíveis para desligar
+    local inVisible = {}
+    for _, e in ipairs(visibleList) do inVisible[e.player] = true end
+    for player, d in pairs(ESPData) do
+        if d.wasVisible and not inVisible[player] then
+            d.bb.Enabled = false
+            if d.highlight and d.highlightEnabled then d.highlight.Enabled = false; d.highlightEnabled = false end
+            if d.adornment and d.adornment.Enabled then d.adornment.Enabled = false end
+            d.wasVisible = false
+        end
+    end
+
+    local presetColor = States.ColorPresets[States.ColorMode]
+    local tagScale = States.TagScale
 
     -- 2) Aplica estado
     for i, entry in ipairs(visibleList) do
@@ -718,26 +1215,28 @@ Bind(RunService.Heartbeat, function()
         local char   = entry.char
         local hum    = entry.hum
         local root   = entry.root
+        local c      = entry.cache
 
-        local rawRole = player:GetAttribute("Role")
-        if rawRole ~= d.cachedRoleRaw then
-            d.cachedRoleRaw = rawRole
-            d.roleText, d.roleColor = GetRoleInfo(player)
-        end
-        local roleText, roleColor = d.roleText, d.roleColor
+        local accent = presetColor or c.roleColor
 
         if not d.wasVisible then
             d.wasVisible = true
             d.bb.Enabled = true
         end
 
-        -- HIGHLIGHT (31 mais próximos)
+        -- Tag scale
+        if d.bb.Size ~= UDim2.new(0, 86 * tagScale, 0, 30 * tagScale) then
+            d.bb.Size = UDim2.new(0, 86 * tagScale, 0, 30 * tagScale)
+        end
+
+        -- HIGHLIGHT / ADORNMENT
         if i <= 31 then
             if States.ShowHighlight and d.highlight then
-                if d.lastHighlightColor ~= roleColor then
-                    d.lastHighlightColor = roleColor
-                    d.highlight.FillColor = roleColor
-                    d.highlight.OutlineColor = roleColor
+                if d.lastHighlightColor ~= accent then
+                    d.lastHighlightColor = accent
+                    d.highlight.FillColor = accent
+                    d.highlight.OutlineColor = accent
+                    d.highlight.FillTransparency = States.FillTransparency
                 end
                 if not d.highlightEnabled then
                     d.highlightEnabled = true
@@ -747,9 +1246,7 @@ Bind(RunService.Heartbeat, function()
                 d.highlightEnabled = false
                 d.highlight.Enabled = false
             end
-            if d.adornment and d.adornment.Enabled then
-                d.adornment.Enabled = false
-            end
+            if d.adornment and d.adornment.Enabled then d.adornment.Enabled = false end
         else
             if d.highlightEnabled and d.highlight then
                 d.highlightEnabled = false
@@ -767,23 +1264,33 @@ Bind(RunService.Heartbeat, function()
                     if ok then d.adornment = adorn end
                 end
                 if d.adornment and root then
-                    d.adornment.Adornee = root
-                    d.adornment.Color3 = roleColor
-                    d.adornment.Size = GetAdornmentSize(char)
-                    d.adornment.Enabled = true
+                    if d.adornment.Adornee ~= root then d.adornment.Adornee = root end
+                    if d.adornment.Color3 ~= accent then d.adornment.Color3 = accent end
+                    -- GetExtentsSize com cache 2s
+                    if not d.adornmentSize or (os.clock() - d.lastSizeCheck >= 2) then
+                        local ok, size = pcall(function() return char:GetExtentsSize() end)
+                        if ok and typeof(size) == "Vector3" then
+                            d.adornmentSize = Vector3.new(
+                                math.clamp(size.X, 2, 8), math.clamp(size.Y, 4, 10), math.clamp(size.Z, 1.5, 6))
+                        else
+                            d.adornmentSize = Vector3.new(4, 6, 2)
+                        end
+                        d.lastSizeCheck = os.clock()
+                        d.adornment.Size = d.adornmentSize
+                    end
+                    if not d.adornment.Enabled then d.adornment.Enabled = true end
                 end
             elseif d.adornment and d.adornment.Enabled then
                 d.adornment.Enabled = false
             end
         end
 
-        -- TOP LABEL (cache por string)
+        -- TOP LABEL (cache)
         local distM = math.floor(entry.dist + 0.5)
-        local r, g, b = ColorToRGB(roleColor)
-        local wanted = tonumber(player:GetAttribute("Wanted")) or 0
+        local wanted = c.wanted or 0
         local topText = ""
-        if States.ShowRole and roleText ~= "" then
-            topText = string.format('<font color="rgb(%d,%d,%d)">%s</font>', r, g, b, roleText)
+        if States.ShowRole and c.roleText ~= "" then
+            topText = string.format('<font color="rgb(%s)">%s</font>', c.roleRGBStr, c.roleText)
         end
         if wanted > 0 then
             local wstr = string.format('<font color="rgb(255,60,60)">[W%d]</font>', wanted)
@@ -800,15 +1307,14 @@ Bind(RunService.Heartbeat, function()
         end
 
         -- HP (cache)
-        if States.ShowHealth ~= d.hpBar.Visible then d.hpBar.Visible = States.ShowHealth end
+        if d.hpBar.Visible ~= States.ShowHealth then d.hpBar.Visible = States.ShowHealth end
         if States.ShowHealth then
             local hpCur, hpMax
             if hum and hum.MaxHealth > 0 then
                 hpCur = math.floor(hum.Health + 0.5)
                 hpMax = math.floor(hum.MaxHealth + 0.5)
             else
-                local pct = tonumber(char:GetAttribute("HealthPct"))
-                    or tonumber(player:GetAttribute("HealthPct")) or 0
+                local pct = c.healthPct or 0
                 hpCur = math.floor(pct * 100 + 0.5)
                 hpMax = 100
             end
@@ -844,21 +1350,29 @@ Bind(RunService.Heartbeat, function()
     end
 end)
 
--- // DRAG, MINIMIZAR E ATALHOS
+-- // DRAG COM CLAMP + MINIMIZAR + ATALHOS
 local dragging, dragStart, startPos
 Bind(TopBar.InputBegan, function(input)
     if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
         dragging = true; dragStart = input.Position; startPos = Main.Position
-        input.Changed:Connect(function()
-            if input.UserInputState == Enum.UserInputState.End then dragging = false end
+        local conn
+        conn = input.Changed:Connect(function()
+            if input.UserInputState == Enum.UserInputState.End then
+                dragging = false
+                pcall(function() conn:Disconnect() end)
+            end
         end)
     end
 end)
 Bind(UserInputService.InputChanged, function(input)
     if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
         local delta = input.Position - dragStart
-        Main.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X,
-            startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+        local vp = workspace.CurrentCamera.ViewportSize
+        local scaledW = WIN_W * uiScale.Scale
+        local scaledH = WIN_H * uiScale.Scale
+        local newX = math.clamp(startPos.X.Offset + delta.X, -scaledW / 2, vp.X - scaledW / 2)
+        local newY = math.clamp(startPos.Y.Offset + delta.Y, 0, vp.Y - scaledH)
+        Main.Position = UDim2.new(0.5, newX, 0, newY)
     end
 end)
 
@@ -883,5 +1397,7 @@ Bind(UserInputService.InputBegan, function(input, processed)
     end
 end)
 
-task.spawn(RefreshCharacters)
-print("[NASA HUB v5.0] carregado — ESP otimizado | RightShift / Insert")
+task.spawn(function()
+    if IsAliveGen() then RefreshCharacters() end
+end)
+print("[NASA HUB v6.0] carregado — UI responsiva + ESP otimizado | RShift / Insert")
