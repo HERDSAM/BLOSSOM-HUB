@@ -527,10 +527,13 @@ ESPFolder.Parent = game.CoreGui
 
 local ESPData = {}
 
+-- [FIX] Fallback corrigido (0 é truthy em Lua, então checamos nil explicitamente)
 local function GetArmor(char, player)
-    local a = char:GetAttribute("Armor") or player:GetAttribute("Armor") or 0
-    local m = char:GetAttribute("ArmorMax") or player:GetAttribute("ArmorMax") or 0
-    return a, m
+    local a = char:GetAttribute("Armor")
+    if a == nil then a = player:GetAttribute("Armor") end
+    local m = char:GetAttribute("ArmorMax")
+    if m == nil then m = player:GetAttribute("ArmorMax") end
+    return a or 0, m or 0
 end
 
 local function GetRoleTag(player)
@@ -544,7 +547,9 @@ local function GetRoleTag(player)
 end
 
 local function GetBag(player, char)
-    local v = player:GetAttribute("BagValue") or char:GetAttribute("BagValue") or 0
+    local v = player:GetAttribute("BagValue")
+    if v == nil then v = char:GetAttribute("BagValue") end
+    v = v or 0
     if v <= 0 then
         local invJson = player:GetAttribute("InvJson")
         if type(invJson) == "string" and invJson ~= "" then
@@ -584,12 +589,13 @@ local function CreateESPFor(player, char)
 
     local bb = Instance.new("BillboardGui")
     bb.Name = "InfoESP"
-    bb.Size = UDim2.new(0, 230, 0, 56)
+    bb.Size = UDim2.new(0, 240, 0, 70) -- [FIX] maior para 3+ linhas
     bb.AlwaysOnTop = true
     bb.LightInfluence = 0
     bb.StudsOffset = Vector3.new(0, 3, 0)
     bb.MaxDistance = 100000
-    bb.Adornee = char:WaitForChild("Head", 5) or char:WaitForChild("HumanoidRootPart", 5)
+    -- [FIX] sem WaitForChild bloqueante; adornee é atualizado no loop se necessário
+    bb.Adornee = char:FindFirstChild("Head") or char:FindFirstChild("HumanoidRootPart")
     bb.Enabled = States.InfoESP
     bb.Parent = ESPFolder
 
@@ -615,11 +621,11 @@ end
 
 local function HookPlayer(player)
     if player == LocalPlayer then return end
-    
+
     local function onChar(char)
         CreateESPFor(player, char)
     end
-    
+
     player.CharacterAdded:Connect(onChar)
     if player.Character then onChar(player.Character) end
     player.CharacterRemoving:Connect(function() RemoveESP(player) end)
@@ -629,38 +635,50 @@ Players.PlayerAdded:Connect(HookPlayer)
 for _, p in ipairs(Players:GetPlayers()) do HookPlayer(p) end
 Players.PlayerRemoving:Connect(RemoveESP)
 
--- [[ LOOP DE ATUALIZAÇÃO DE ALTA PERFORMANCE ]]
-RunService.RenderStepped:Connect(function()
-    local myRoot = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
-    local activePlayers = {}
+-- [[ LOOP DE ATUALIZAÇÃO OTIMIZADO (10Hz) ]]
+local ESP_UPDATE_INTERVAL = 0.1
+local lastESPUpdate = 0
+local activePlayers = {}
 
-    -- Coleta e validação rápida
+RunService.Heartbeat:Connect(function()
+    local now = os.clock()
+    if now - lastESPUpdate < ESP_UPDATE_INTERVAL then return end
+    lastESPUpdate = now
+
+    -- Cache da posição local (evita FindFirstChild a cada iteração)
+    local myChar = LocalPlayer.Character
+    local myRoot = myChar and myChar:FindFirstChild("HumanoidRootPart")
+    local myPos = myRoot and myRoot.Position
+
+    -- [OTIMIZAÇÃO] reutiliza tabela em vez de recriar
+    table.clear(activePlayers)
+
     for player, data in pairs(ESPData) do
-        if player.Parent and data.char and data.char.Parent then
-            local root = data.char:FindFirstChild("HumanoidRootPart")
+        local char = data.char
+        if not player.Parent or not char or not char.Parent then
+            RemoveESP(player)
+        else
+            local root = char:FindFirstChild("HumanoidRootPart")
             if root then
-                local dist = myRoot and (myRoot.Position - root.Position).Magnitude or 0
+                local dist = myPos and (myPos - root.Position).Magnitude or 0
                 table.insert(activePlayers, {player = player, data = data, dist = dist})
             end
-        else
-            RemoveESP(player)
         end
     end
 
-    -- Ordenação por distância para gerenciar o limite de 31 Highlights do Roblox
     table.sort(activePlayers, function(a, b) return a.dist < b.dist end)
 
     for idx, entry in ipairs(activePlayers) do
         local player = entry.player
         local data = entry.data
         local char = data.char
-        local hum = char:FindFirstChildOfClass("Humanoid")
         local root = char:FindFirstChild("HumanoidRootPart")
         local head = char:FindFirstChild("Head")
+        local hum = char:FindFirstChildOfClass("Humanoid")
 
         local alive = hum and hum.Health > 0 and root ~= nil
 
-        -- WALLHACK (Prioridade para os 31 mais próximos)
+        -- WALLHACK (prioridade para os 31 mais próximos — limite do Roblox)
         if data.highlight then
             data.highlight.FillColor = States.ESPColor
             data.highlight.OutlineColor = States.ESPColor
@@ -669,7 +687,12 @@ RunService.RenderStepped:Connect(function()
 
         -- INFO ESP
         if data.billboard and data.label then
+            -- [FIX] reatribui Adornee caso tenha nascido nil
+            if data.billboard.Adornee == nil then
+                data.billboard.Adornee = head or root
+            end
             data.billboard.Enabled = (States.InfoESP and alive)
+
             if States.InfoESP and alive and head then
                 local lines = {}
                 local header = {}
@@ -678,7 +701,7 @@ RunService.RenderStepped:Connect(function()
                     table.insert(header, '<font color="rgb(255,40,40)">[MOD]</font>')
                 end
                 table.insert(header, string.format('<font color="rgb(255,255,0)">%s</font>', player.Name))
-                
+
                 if States.ShowRoleTag then
                     local tag, tcol = GetRoleTag(player)
                     if tag then table.insert(header, string.format('<font color="%s">%s</font>', tcol, tag)) end
@@ -689,17 +712,23 @@ RunService.RenderStepped:Connect(function()
                 if States.ShowHealth and hum then
                     table.insert(info, string.format('<font color="rgb(0,255,80)">HP: %d</font>', math.floor(hum.Health)))
                 end
+
+                -- [FIX CRÍTICO] faltava o `end` deste if no script original!
                 if States.ShowArmor then
                     local armor, armorMax = GetArmor(char, player)
                     if armor > 0 then
-                        local armorText = armorMax > 0 and string.format("Armor: %d/%d", math.floor(armor), math.floor(armorMax)) or string.format("Armor: %d", math.floor(armor))
+                        local armorText = armorMax > 0
+                            and string.format("Armor: %d/%d", math.floor(armor), math.floor(armorMax))
+                            or string.format("Armor: %d", math.floor(armor))
                         table.insert(info, string.format('<font color="rgb(0,170,255)">%s</font>', armorText))
                     end
+                end
+
                 if States.ShowDistance and myRoot and root then
                     local dist = math.floor((myRoot.Position - root.Position).Magnitude)
-                        table.insert(info, string.format('<font color="rgb(255,60,60)">Dist: %d</font>', dist))
-                    end
+                    table.insert(info, string.format('<font color="rgb(255,60,60)">Dist: %d</font>', dist))
                 end
+
                 if #info > 0 then table.insert(lines, table.concat(info, " | ")) end
 
                 if States.ShowBagValue then
@@ -715,13 +744,43 @@ RunService.RenderStepped:Connect(function()
     end
 end)
 
--- [[ NOCLIP ]]
+-- [[ NOCLIP (com restauração correta) ]]
+local noclipSaved = {} -- part -> CanCollide original
+
+local function ApplyNoclip()
+    local char = LocalPlayer.Character
+    if not char then return end
+    for _, p in ipairs(char:GetDescendants()) do
+        if p:IsA("BasePart") and noclipSaved[p] == nil then
+            noclipSaved[p] = p.CanCollide
+            p.CanCollide = false
+        end
+    end
+end
+
+local function RestoreNoclip()
+    for part, orig in pairs(noclipSaved) do
+        if part and part.Parent then
+            part.CanCollide = orig
+        end
+    end
+    noclipSaved = {}
+end
+
+CreateBlossomToggle(mobCard, "Noclip", "Noclip", 1, function(on)
+    if on then ApplyNoclip() else RestoreNoclip() end
+end)
+
 RunService.Stepped:Connect(function()
     if States.Noclip and LocalPlayer.Character then
-        for _, part in ipairs(LocalPlayer.Character:GetDescendants()) do
-            if part:IsA("BasePart") then
-                part.CanCollide = false
-            end
-        end
+        ApplyNoclip()
+    end
+end)
+
+-- [FIX] Aplica noclip em personagens que respawnam enquanto o toggle está ligado
+LocalPlayer.CharacterAdded:Connect(function()
+    if States.Noclip then
+        task.wait(0.1)
+        ApplyNoclip()
     end
 end)
