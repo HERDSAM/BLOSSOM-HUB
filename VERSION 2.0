@@ -8,7 +8,7 @@ local LocalPlayer = Players.LocalPlayer
 local Config = {
     Wallhack = true,
     InfoESP = true,
-
+    Noclip = true,
     ESPColor = Color3.fromRGB(160, 0, 255),
     MaxHighlights = 31 -- Limite rígido da engine Roblox
 }
@@ -137,3 +137,11 @@ RunService.RenderStepped:Connect(function()
     if updateText then lastUpdate = now end
 end)
 
+-- [[ NOCLIP ]]
+RunService.Stepped:Connect(function()
+    if Config.Noclip and LocalPlayer.Character then
+        for _, v in ipairs(LocalPlayer.Character:GetDescendants()) do
+            if v:IsA("BasePart") then v.CanCollide = false end
+        end
+    end
+end)
