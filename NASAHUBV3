@@ -1,5 +1,6 @@
 --=====================================================================
--- NASA HUB v4.0 — HIGHLIGHT EM DESTAQUE + LOOT ESP COM DINHEIRO DO MAPA
+-- NASA HUB v5.0 — ESP OTIMIZADO (sem Loot, sem DescendantAdded)
+-- 31 Highlights + Overflow Adornment + Tag compacta
 -- RightShift = ligar/desligar | Insert = minimizar/restaurar
 --=====================================================================
 local Players           = game:GetService("Players")
@@ -8,6 +9,26 @@ local TweenService      = game:GetService("TweenService")
 local UserInputService  = game:GetService("UserInputService")
 
 local LocalPlayer = Players.LocalPlayer
+
+-- // LIMPEZA DE EXECUÇÕES ANTERIORES (evita loops/eventos empilhados)
+if _G.NASA_HUB_Cleanup then
+    pcall(_G.NASA_HUB_Cleanup)
+    _G.NASA_HUB_Cleanup = nil
+end
+
+local Connections = {}
+local function Bind(signal, fn)
+    local conn = signal:Connect(fn)
+    Connections[#Connections + 1] = conn
+    return conn
+end
+
+_G.NASA_HUB_Cleanup = function()
+    for _, c in ipairs(Connections) do
+        pcall(function() c:Disconnect() end)
+    end
+    table.clear(Connections)
+end
 
 local States = {
     Enabled        = true,
@@ -18,17 +39,6 @@ local States = {
     ShowArmor      = true,
     ShowDistance   = true,
     UpdateRate     = 0.1,
-
-    ShowLoot            = true,
-    ShowLootBags        = true,
-    ShowLootCash        = true,
-    ShowLootContainers  = true,
-    ShowLootWeapons     = true,
-    ShowLootVehicles    = true,
-    ShowMapCashHUD      = true,
-    LootMaxDistance     = 0,      -- 0 = mapa inteiro
-    LootUpdateRate      = 0.25,
-    MaxLootTags         = 120,
 
     RoleColors = {
         criminal = Color3.fromRGB(255, 45, 45),
@@ -42,16 +52,7 @@ local States = {
     ArmorColor     = Color3.fromRGB(20, 80, 255),
     BarBgColor     = Color3.fromRGB(20, 20, 25),
     BarBorderColor = Color3.fromRGB(190, 190, 200),
-    HighlightColor = Color3.fromRGB(255, 255, 0),
     HighlightFillTransparency = 0.30,
-}
-
-local LootColors = {
-    bag       = Color3.fromRGB(255, 170, 40),
-    cash      = Color3.fromRGB(60, 230, 120),
-    container = Color3.fromRGB(80, 220, 255),
-    weapon    = Color3.fromRGB(255, 90, 120),
-    vehicle   = Color3.fromRGB(100, 160, 255),
 }
 
 local Theme = {
@@ -76,10 +77,6 @@ end
 local ESPFolder = Instance.new("Folder")
 ESPFolder.Name = "CustomESP_Folder"
 ESPFolder.Parent = game.CoreGui
-
-local LootESPFolder = Instance.new("Folder")
-LootESPFolder.Name = "LootESP_Folder"
-LootESPFolder.Parent = game.CoreGui
 
 local function Corner(parent, r)
     local c = Instance.new("UICorner"); c.CornerRadius = UDim.new(0, r or 8); c.Parent = parent; return c
@@ -123,7 +120,7 @@ end
 
 local function GetHum(char)
     if not char then return nil end
-    return char:FindFirstChildOfClass("Humanoid") or char:FindFirstChild("Humanoid", true)
+    return char:FindFirstChildOfClass("Humanoid") or char:FindFirstChild("Humanoid")
 end
 
 local function GetRootPart(char)
@@ -160,7 +157,7 @@ ScreenGui.DisplayOrder = 50
 
 local viewport = workspace.CurrentCamera.ViewportSize
 local WIN_W = math.min(460, math.floor(viewport.X * 0.9))
-local WIN_H = 480
+local WIN_H = 390
 
 local Main = Instance.new("Frame")
 Main.Size = UDim2.new(0, WIN_W, 0, WIN_H)
@@ -212,7 +209,7 @@ Corner(VersionPill, 6)
 local VersionTxt = Instance.new("TextLabel")
 VersionTxt.Size = UDim2.new(1, 0, 1, 0); VersionTxt.BackgroundTransparency = 1
 VersionTxt.Font = Enum.Font.GothamBold; VersionTxt.TextSize = 10; VersionTxt.TextColor3 = Theme.TextDim
-VersionTxt.Text = "v4.0"; VersionTxt.Parent = VersionPill
+VersionTxt.Text = "v5.0"; VersionTxt.Parent = VersionPill
 
 local StatusPill = Instance.new("Frame")
 StatusPill.Size = UDim2.new(0, 72, 0, 22); StatusPill.Position = UDim2.new(0, 304, 0.5, -11)
@@ -243,13 +240,13 @@ local Title = Instance.new("TextLabel")
 Title.Size = UDim2.new(1, -32, 0, 30); Title.Position = UDim2.new(0, 16, 0, 8)
 Title.BackgroundTransparency = 1; Title.Font = Enum.Font.GothamBlack; Title.TextSize = 20
 Title.TextColor3 = Theme.Text; Title.TextXAlignment = Enum.TextXAlignment.Left
-Title.Text = "ESP & LOOT"; Title.Parent = Content
+Title.Text = "ESP"; Title.Parent = Content
 
 local SubTitle = Instance.new("TextLabel")
 SubTitle.Size = UDim2.new(1, -32, 0, 14); SubTitle.Position = UDim2.new(0, 16, 0, 36)
 SubTitle.BackgroundTransparency = 1; SubTitle.Font = Enum.Font.GothamBold; SubTitle.TextSize = 9
 SubTitle.TextColor3 = Theme.TextMuted; SubTitle.TextXAlignment = Enum.TextXAlignment.Left
-SubTitle.Text = "HIGHLIGHT 3D / LOOT / MAP CASH"; SubTitle.Parent = Content
+SubTitle.Text = "WALLHACK / VISUALS"; SubTitle.Parent = Content
 
 local Scroll = Instance.new("ScrollingFrame")
 Scroll.Size = UDim2.new(1, -24, 1, -62); Scroll.Position = UDim2.new(0, 12, 0, 54)
@@ -259,72 +256,66 @@ Scroll.Parent = Content
 local ScrollLayout = Instance.new("UIListLayout")
 ScrollLayout.SortOrder = Enum.SortOrder.LayoutOrder; ScrollLayout.Padding = UDim.new(0, 8); ScrollLayout.Parent = Scroll
 
-local function CreateCard(headerText, layoutOrder)
-    local card = Instance.new("Frame")
-    card.Size = UDim2.new(1, 0, 0, 0); card.AutomaticSize = Enum.AutomaticSize.Y
-    card.BackgroundColor3 = Theme.Card; card.BorderSizePixel = 0
-    card.LayoutOrder = layoutOrder; card.Parent = Scroll
-    Corner(card, 10); Stroke(card, Theme.CardStroke, 1)
+local Card = Instance.new("Frame")
+Card.Size = UDim2.new(1, 0, 0, 0); Card.AutomaticSize = Enum.AutomaticSize.Y
+Card.BackgroundColor3 = Theme.Card; Card.BorderSizePixel = 0; Card.LayoutOrder = 1; Card.Parent = Scroll
+Corner(Card, 10); Stroke(Card, Theme.CardStroke, 1)
+local CardLayout = Instance.new("UIListLayout")
+CardLayout.SortOrder = Enum.SortOrder.LayoutOrder; CardLayout.Padding = UDim.new(0, 0); CardLayout.Parent = Card
 
-    local cardLayout = Instance.new("UIListLayout")
-    cardLayout.SortOrder = Enum.SortOrder.LayoutOrder; cardLayout.Padding = UDim.new(0, 0); cardLayout.Parent = card
+local Header = Instance.new("Frame")
+Header.Size = UDim2.new(1, 0, 0, 40); Header.BackgroundTransparency = 1
+Header.LayoutOrder = 1; Header.Parent = Card
 
-    local header = Instance.new("Frame")
-    header.Size = UDim2.new(1, 0, 0, 40); header.BackgroundTransparency = 1
-    header.LayoutOrder = 1; header.Parent = card
+local HeaderDot = Instance.new("Frame")
+HeaderDot.Size = UDim2.new(0, 10, 0, 10); HeaderDot.Position = UDim2.new(0, 14, 0.5, -5)
+HeaderDot.BackgroundColor3 = Theme.Yellow; HeaderDot.BorderSizePixel = 0; HeaderDot.Rotation = 45
+HeaderDot.Parent = Header; Corner(HeaderDot, 2)
 
-    local hDot = Instance.new("Frame")
-    hDot.Size = UDim2.new(0, 10, 0, 10); hDot.Position = UDim2.new(0, 14, 0.5, -5)
-    hDot.BackgroundColor3 = Theme.Yellow; hDot.BorderSizePixel = 0; hDot.Rotation = 45
-    hDot.Parent = header; Corner(hDot, 2)
+local HeaderTitle = Instance.new("TextLabel")
+HeaderTitle.Size = UDim2.new(1, -50, 1, 0); HeaderTitle.Position = UDim2.new(0, 32, 0, 0)
+HeaderTitle.BackgroundTransparency = 1; HeaderTitle.Font = Enum.Font.GothamBold; HeaderTitle.TextSize = 12
+HeaderTitle.TextColor3 = Theme.Text; HeaderTitle.TextXAlignment = Enum.TextXAlignment.Left
+HeaderTitle.Text = "ESP / WALLHACK"; HeaderTitle.Parent = Header
 
-    local hTitle = Instance.new("TextLabel")
-    hTitle.Size = UDim2.new(1, -50, 1, 0); hTitle.Position = UDim2.new(0, 32, 0, 0)
-    hTitle.BackgroundTransparency = 1; hTitle.Font = Enum.Font.GothamBold; hTitle.TextSize = 12
-    hTitle.TextColor3 = Theme.Text; hTitle.TextXAlignment = Enum.TextXAlignment.Left
-    hTitle.Text = headerText; hTitle.Parent = header
+local ChevHolder = Instance.new("Frame")
+ChevHolder.Size = UDim2.new(0, 12, 0, 8); ChevHolder.Position = UDim2.new(1, -26, 0.5, -4)
+ChevHolder.BackgroundTransparency = 1; ChevHolder.Parent = Header
+local ChevL = Instance.new("Frame")
+ChevL.Size = UDim2.new(0, 7, 0, 1.5); ChevL.Position = UDim2.new(0, 0, 0, 1)
+ChevL.BackgroundColor3 = Theme.TextMuted; ChevL.BorderSizePixel = 0; ChevL.Rotation = 45
+ChevL.Parent = ChevHolder
+local ChevR = Instance.new("Frame")
+ChevR.Size = UDim2.new(0, 7, 0, 1.5); ChevR.Position = UDim2.new(0, 5, 0, 1)
+ChevR.BackgroundColor3 = Theme.TextMuted; ChevR.BorderSizePixel = 0; ChevR.Rotation = -45
+ChevR.Parent = ChevHolder
 
-    local chevHolder = Instance.new("Frame")
-    chevHolder.Size = UDim2.new(0, 12, 0, 8); chevHolder.Position = UDim2.new(1, -26, 0.5, -4)
-    chevHolder.BackgroundTransparency = 1; chevHolder.Parent = header
-    local chevL = Instance.new("Frame")
-    chevL.Size = UDim2.new(0, 7, 0, 1.5); chevL.Position = UDim2.new(0, 0, 0, 1)
-    chevL.BackgroundColor3 = Theme.TextMuted; chevL.BorderSizePixel = 0; chevL.Rotation = 45
-    chevL.Parent = chevHolder
-    local chevR = Instance.new("Frame")
-    chevR.Size = UDim2.new(0, 7, 0, 1.5); chevR.Position = UDim2.new(0, 5, 0, 1)
-    chevR.BackgroundColor3 = Theme.TextMuted; chevR.BorderSizePixel = 0; chevR.Rotation = -45
-    chevR.Parent = chevHolder
+local Body = Instance.new("Frame")
+Body.Size = UDim2.new(1, 0, 0, 0); Body.AutomaticSize = Enum.AutomaticSize.Y
+Body.BackgroundTransparency = 1; Body.LayoutOrder = 2; Body.Parent = Card
+local BodyLayout = Instance.new("UIListLayout")
+BodyLayout.SortOrder = Enum.SortOrder.LayoutOrder; BodyLayout.Parent = Body
+Pad(Body, 0, 8, 12, 12)
 
-    local body = Instance.new("Frame")
-    body.Size = UDim2.new(1, 0, 0, 0); body.AutomaticSize = Enum.AutomaticSize.Y
-    body.BackgroundTransparency = 1; body.LayoutOrder = 2; body.Parent = card
-    local bodyLayout = Instance.new("UIListLayout")
-    bodyLayout.SortOrder = Enum.SortOrder.LayoutOrder; bodyLayout.Parent = body
-    Pad(body, 0, 8, 12, 12)
+local HeaderBtn = Instance.new("TextButton")
+HeaderBtn.Size = UDim2.new(1, 0, 1, 0); HeaderBtn.BackgroundTransparency = 1; HeaderBtn.Text = ""
+HeaderBtn.Parent = Header
+HeaderBtn.MouseButton1Click:Connect(function()
+    Body.Visible = not Body.Visible
+    ChevHolder.Rotation = Body.Visible and 0 or 180
+end)
 
-    local hBtn = Instance.new("TextButton")
-    hBtn.Size = UDim2.new(1, 0, 1, 0); hBtn.BackgroundTransparency = 1; hBtn.Text = ""
-    hBtn.Parent = header
-    hBtn.MouseButton1Click:Connect(function()
-        body.Visible = not body.Visible
-        chevHolder.Rotation = body.Visible and 0 or 180
-    end)
-
-    return card, body
-end
-
-local function CreateDivider(parent, order)
+local function CreateDivider(order)
     local div = Instance.new("Frame")
     div.Size = UDim2.new(1, 0, 0, 1); div.BackgroundColor3 = Theme.Divider
-    div.BorderSizePixel = 0; div.LayoutOrder = order; div.Parent = parent
+    div.BorderSizePixel = 0; div.LayoutOrder = order; div.Parent = Body
     return div
 end
 
-local function CreateToggleRow(parent, labelText, stateKey, order, callback)
+local function CreateToggleRow(labelText, stateKey, order, callback)
     local row = Instance.new("Frame")
     row.Size = UDim2.new(1, 0, 0, 36); row.BackgroundTransparency = 1
-    row.LayoutOrder = order; row.Parent = parent
+    row.LayoutOrder = order; row.Parent = Body
     local label = Instance.new("TextLabel")
     label.Size = UDim2.new(1, -56, 1, 0); label.BackgroundTransparency = 1
     label.Font = Enum.Font.GothamMedium; label.TextSize = 12; label.TextColor3 = Theme.Text
@@ -359,58 +350,24 @@ local function CreateToggleRow(parent, labelText, stateKey, order, callback)
     return row
 end
 
-local _, BodyESP = CreateCard("ESP / WALLHACK", 1)
-CreateToggleRow(BodyESP, "Enable ESP", "Enabled", 1, function(on)
+CreateToggleRow("Enable ESP", "Enabled", 1, function(on)
     StatusTxt.Text = on and "Active" or "Idle"
     StatusDot.BackgroundColor3 = on and Theme.Green or Theme.TextMuted
 end)
-CreateDivider(BodyESP, 2)
-CreateToggleRow(BodyESP, "3D Highlight (31 max)", "ShowHighlight", 3)
-CreateDivider(BodyESP, 4)
-CreateToggleRow(BodyESP, "Overflow Adornment (32+)", "ShowAdornment", 5)
-CreateDivider(BodyESP, 6)
-CreateToggleRow(BodyESP, "Show Role Tag", "ShowRole", 7)
-CreateDivider(BodyESP, 8)
-CreateToggleRow(BodyESP, "Show Health Bar", "ShowHealth", 9)
-CreateDivider(BodyESP, 10)
-CreateToggleRow(BodyESP, "Show Armor Bar", "ShowArmor", 11)
-CreateDivider(BodyESP, 12)
-CreateToggleRow(BodyESP, "Show Distance", "ShowDistance", 13)
+CreateDivider(2)
+CreateToggleRow("3D Highlight (31 max)", "ShowHighlight", 3)
+CreateDivider(4)
+CreateToggleRow("Overflow Adornment (32+)", "ShowAdornment", 5)
+CreateDivider(6)
+CreateToggleRow("Show Role Tag", "ShowRole", 7)
+CreateDivider(8)
+CreateToggleRow("Show Health Bar", "ShowHealth", 9)
+CreateDivider(10)
+CreateToggleRow("Show Armor Bar", "ShowArmor", 11)
+CreateDivider(12)
+CreateToggleRow("Show Distance", "ShowDistance", 13)
 
-local _, BodyLoot = CreateCard("LOOT / ENVIRONMENT", 2)
-CreateToggleRow(BodyLoot, "Enable Loot ESP", "ShowLoot", 1)
-CreateDivider(BodyLoot, 2)
-CreateToggleRow(BodyLoot, "Dropped Bags (Owner/Value)", "ShowLootBags", 3)
-CreateDivider(BodyLoot, 4)
-CreateToggleRow(BodyLoot, "Cash / Banknotes / Piles", "ShowLootCash", 5)
-CreateDivider(BodyLoot, 6)
-CreateToggleRow(BodyLoot, "Shop & Map Loot", "ShowLootContainers", 7)
-CreateDivider(BodyLoot, 8)
-CreateToggleRow(BodyLoot, "Weapons / Tools", "ShowLootWeapons", 9)
-CreateDivider(BodyLoot, 10)
-CreateToggleRow(BodyLoot, "Vehicles (Owner)", "ShowLootVehicles", 11)
-CreateDivider(BodyLoot, 12)
-CreateToggleRow(BodyLoot, "Map Cash HUD", "ShowMapCashHUD", 13)
-
--- // HUD MAP CASH (canto inferior esquerdo)
-local MapCashFrame = Instance.new("Frame")
-MapCashFrame.Name = "MapCashHUD"
-MapCashFrame.Position = UDim2.new(0, 8, 1, -38)
-MapCashFrame.Size = UDim2.new(0, 320, 0, 28)
-MapCashFrame.BackgroundColor3 = Theme.Card
-MapCashFrame.BackgroundTransparency = 0.25
-MapCashFrame.BorderSizePixel = 0
-MapCashFrame.Active = false
-MapCashFrame.Visible = false
-MapCashFrame.Parent = ScreenGui
-Corner(MapCashFrame, 8); Stroke(MapCashFrame, Theme.CardStroke, 1)
-local MapCashLbl = Instance.new("TextLabel")
-MapCashLbl.Size = UDim2.new(1, -12, 1, 0); MapCashLbl.Position = UDim2.new(0, 6, 0, 0)
-MapCashLbl.BackgroundTransparency = 1; MapCashLbl.Font = Enum.Font.GothamBold; MapCashLbl.TextSize = 10
-MapCashLbl.TextColor3 = LootColors.cash; MapCashLbl.TextXAlignment = Enum.TextXAlignment.Left
-MapCashLbl.RichText = true; MapCashLbl.Text = "MAP CASH: 0"; MapCashLbl.Parent = MapCashFrame
-
--- OFF-WORLD / MAPA
+-- // OFF-WORLD / MAPA
 local OffWorldFrame = Instance.new("Frame")
 OffWorldFrame.Name = "OffWorld"
 OffWorldFrame.Position = UDim2.new(0, 8, 0, 8)
@@ -438,11 +395,9 @@ offList.TextColor3 = Theme.Text; offList.RichText = true; offList.TextWrapped = 
 offList.TextXAlignment = Enum.TextXAlignment.Left; offList.LayoutOrder = 2; offList.Parent = OffWorldFrame
 
 --=====================================================================
--- ESP PLAYERS (HIGHLIGHT FORTE + TAG MÍNIMA)
+-- SISTEMA ESP OTIMIZADO
 --=====================================================================
 local ESPData = {}
-local CandidateModels = {}
-local ModelSet = {}
 local NameToPlayer = {}
 local UserIdToPlayer = {}
 
@@ -453,25 +408,6 @@ local function RefreshPlayerMaps()
         if p.DisplayName then NameToPlayer[p.DisplayName] = p end
         UserIdToPlayer[p.UserId] = p
     end
-end
-
-local function RegisterModel(model)
-    if not model or not model:IsA("Model") or ModelSet[model] then return end
-    if model:FindFirstChildOfClass("Humanoid") or model:FindFirstChild("Humanoid", true) then
-        ModelSet[model] = true
-        CandidateModels[#CandidateModels + 1] = model
-    end
-end
-
-local function CleanCandidates()
-    local newList, newSet = {}, {}
-    for _, m in ipairs(CandidateModels) do
-        if m and m.Parent and m:IsDescendantOf(workspace)
-        and (m:FindFirstChildOfClass("Humanoid") or m:FindFirstChild("Humanoid", true)) then
-            newList[#newList + 1] = m; newSet[m] = true
-        end
-    end
-    CandidateModels = newList; ModelSet = newSet
 end
 
 local function MatchModelToPlayer(model)
@@ -489,7 +425,6 @@ local function MatchModelToPlayer(model)
     return nil
 end
 
--- BARRA ULTRA COMPACTA (4px)
 local function MakeBar(parent, fillColor, order)
     local bar = Instance.new("Frame")
     bar.Size = UDim2.new(1, 0, 0, 4)
@@ -537,16 +472,14 @@ local function CreateESP(player, char)
     if player == LocalPlayer or not char then return end
     RemoveESP(player)
 
-    -- HIGHLIGHT FORTE (destaque principal)
     local highlight = Instance.new("Highlight")
     highlight.Name = "ESP_Highlight"; highlight.Adornee = char
-    highlight.FillColor = States.HighlightColor; highlight.OutlineColor = States.HighlightColor
+    highlight.FillColor = States.NameColor; highlight.OutlineColor = States.NameColor
     highlight.FillTransparency = States.HighlightFillTransparency
     highlight.OutlineTransparency = 0
     highlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop; highlight.Enabled = false
     highlight.Parent = ESPFolder
 
-    -- TAG MÍNIMA 86x30, sobe acima da tag nativa
     local bb = Instance.new("BillboardGui")
     bb.Name = "ESP_Tag"
     bb.Size = UDim2.new(0, 86, 0, 30)
@@ -604,13 +537,19 @@ local function CreateESP(player, char)
         topLbl = topLbl, nameLbl = nameLbl,
         hpBar = hpBar, hpFill = hpFill, hpLbl = hpLbl,
         armorBar = armorBar, armorFill = armorFill, armorLbl = armorLbl,
+        -- caches para evitar escritas redundantes
         cachedRoleRaw = nil, roleText = "", roleColor = States.RoleColors.default,
+        lastHighlightColor = nil, highlightEnabled = false,
+        lastTopText = nil,
+        lastHpText = nil, lastHpRatio = -1,
+        lastArmorText = nil, lastArmorRatio = -1,
+        wasVisible = false,
     }
 end
 
 local function HookPlayer(player)
     if player == LocalPlayer then return end
-    player.CharacterAdded:Connect(function(char)
+    Bind(player.CharacterAdded, function(char)
         task.delay(0.15, function()
             if char and char:IsDescendantOf(workspace) then
                 local existing = ESPData[player]
@@ -621,41 +560,42 @@ local function HookPlayer(player)
         end)
     end)
     if player.Character then CreateESP(player, player.Character) end
-    player.CharacterRemoving:Connect(function() RemoveESP(player) end)
+    Bind(player.CharacterRemoving, function() RemoveESP(player) end)
 end
 
-Players.PlayerAdded:Connect(function(p)
+Bind(Players.PlayerAdded, function(p)
     HookPlayer(p); RefreshPlayerMaps()
 end)
 for _, p in ipairs(Players:GetPlayers()) do HookPlayer(p) end
-Players.PlayerRemoving:Connect(function(p)
+Bind(Players.PlayerRemoving, function(p)
     RemoveESP(p); RefreshPlayerMaps()
 end)
 RefreshPlayerMaps()
 
-for _, d in ipairs(workspace:GetDescendants()) do
-    if d:IsA("Model") then RegisterModel(d) end
-end
-workspace.DescendantAdded:Connect(function(inst)
-    if inst:IsA("Model") then
-        task.defer(function()
-            if inst.Parent and inst:IsDescendantOf(workspace) then RegisterModel(inst) end
-        end)
-    elseif inst:IsA("Humanoid") then
-        local m = inst.Parent
-        if m and m:IsA("Model") then RegisterModel(m) end
+-- ChildAdded no Workspace (só filhos diretos — barato)
+Bind(workspace.ChildAdded, function(inst)
+    if inst:IsA("Model") and inst:FindFirstChildOfClass("Humanoid") then
+        local p = MatchModelToPlayer(inst)
+        if p and p ~= LocalPlayer then
+            local existing = ESPData[p]
+            if not existing or existing.char ~= inst then
+                CreateESP(p, inst)
+            end
+        end
     end
 end)
 
 local function RefreshCharacters()
-    CleanCandidates()
     RefreshPlayerMaps()
 
     local found = {}
-    for _, model in ipairs(CandidateModels) do
-        local p = MatchModelToPlayer(model)
-        if p and p ~= LocalPlayer and not found[p] then
-            found[p] = model
+    -- Apenas filhos diretos do workspace (os models de player ficam aqui)
+    for _, child in ipairs(workspace:GetChildren()) do
+        if child:IsA("Model") and child:FindFirstChildOfClass("Humanoid") then
+            local p = MatchModelToPlayer(child)
+            if p and p ~= LocalPlayer and not found[p] then
+                found[p] = child
+            end
         end
     end
 
@@ -675,6 +615,7 @@ local function RefreshCharacters()
         end
     end
 
+    -- OFF-WORLD
     local offEntries = {}
     for _, player in ipairs(Players:GetPlayers()) do
         if player ~= LocalPlayer and not ESPData[player] then
@@ -687,7 +628,7 @@ local function RefreshCharacters()
                 or player:GetAttribute("RegionMap") == true
             local tag = isMap and "MAPA" or "SEM CORPO"
             local wantedStr = (wanted > 0)
-                and string.format(' <font color="rgb(255,60,60)">[WANTED %d]</font>', wanted)
+                and string.format(' <font color="rgb(255,60,60)">[W%d]</font>', wanted)
                 or ""
             local armorStr = (armorMax > 0)
                 and string.format("ARM %d/%d", math.floor(armor + 0.5), math.floor(armorMax + 0.5))
@@ -706,359 +647,28 @@ local function RefreshCharacters()
     end)
     local lines = {}
     for _, e in ipairs(offEntries) do lines[#lines + 1] = e.text end
-    if #lines > 0 then
-        OffWorldFrame.Visible = true
-        offList.Text = table.concat(lines, "\n")
-    else
-        OffWorldFrame.Visible = false
-        offList.Text = ""
+    local newText = #lines > 0 and table.concat(lines, "\n") or ""
+    if offList.Text ~= newText then
+        offList.Text = newText
+        OffWorldFrame.Visible = (#lines > 0)
     end
 end
 
 --=====================================================================
--- LOOT ESP + DINHEIRO NO MAPA
---=====================================================================
-local LootRegistry = {}
-local LootList = {}
-local LootVisuals = {}
-
-local CONTAINER_NAMES = {
-    Safe = true, Vault = true, BankDisplay = true, CashPile = true,
-    ElectronicsLoot = true, EquipmentLoot = true, JewelryLoot = true,
-    Drop = true,
-}
-
-local MONEY_ATTRS = {"Cash", "Value", "Amount", "Money", "Price", "BagValue", "Count", "Total"}
-
-local function GetMoneyInfo(inst)
-    local count = tonumber(inst:GetAttribute("Count")) or 0
-    local value = 0
-    for _, key in ipairs({"Cash", "Value", "Amount", "Money", "Price", "BagValue", "Total"}) do
-        local v = tonumber(inst:GetAttribute(key))
-        if v and v > value then value = v end
-    end
-    return count, value
-end
-
-local function GetLootPart(inst)
-    if not inst or not inst.Parent then return nil end
-    if inst:IsA("BasePart") then return inst end
-    if inst:IsA("Model") then
-        if inst.PrimaryPart and inst.PrimaryPart:IsA("BasePart") then return inst.PrimaryPart end
-        local p = inst:FindFirstChildWhichIsA("BasePart", true)
-        if p then return p end
-    else
-        local p = inst:FindFirstChildWhichIsA("BasePart", true)
-        if p then return p end
-        local cur = inst.Parent
-        local depth = 0
-        while cur and cur ~= workspace and depth < 5 do
-            if cur:IsA("BasePart") then return cur end
-            if cur:IsA("Model") and cur.PrimaryPart and cur.PrimaryPart:IsA("BasePart") then
-                return cur.PrimaryPart
-            end
-            local pp = cur:FindFirstChildWhichIsA("BasePart", true)
-            if pp then return pp end
-            cur = cur.Parent; depth = depth + 1
-        end
-    end
-    return nil
-end
-
-local function HasBanknotesDescendant(inst)
-    if not inst then return false end
-    if inst.Name == "Banknotes" then return true end
-    for _, d in ipairs(inst:GetDescendants()) do
-        if d.Name == "Banknotes" then return true end
-    end
-    return false
-end
-
-local function ClassifyLoot(inst)
-    if not inst or not inst.Parent then return nil end
-    local name = inst.Name
-    local parent = inst.Parent
-    local parentName = parent and parent.Name or ""
-
-    -- Banknotes / dinheiro
-    if name == "Banknotes" then return "cash" end
-
-    -- Tool arma
-    if inst:IsA("Tool") and inst:GetAttribute("ItemId") ~= nil then
-        return "weapon"
-    end
-
-    -- Veículo
-    if inst:IsA("Model") and parentName == "Vehicles" and inst:GetAttribute("OwnerId") ~= nil then
-        return "vehicle"
-    end
-
-    -- DroppedBag
-    if name == "DroppedBag" and inst:IsA("Model") then
-        return "bag"
-    end
-
-    -- Cash containers (CashPile, Cash_*, etc.) sem Banknotes filho para evitar duplicar
-    if inst:IsA("Model") or inst:IsA("BasePart") or inst:IsA("Folder") then
-        local low = name:lower()
-        local looksCash = (low:find("cash", 1, true) or low:find("money", 1, true)
-            or low:find("banknote", 1, true) or low:find("register", 1, true)
-            or low:find("pile", 1, true))
-        if looksCash then
-            if HasBanknotesDescendant(inst) then return nil end
-            local count, value = GetMoneyInfo(inst)
-            if count > 0 or value > 0 or CONTAINER_NAMES[name] or parentName == "BB_Market" then
-                return "cash"
-            end
-        end
-
-        -- Containers em Markers / Loot
-        local inMarkerOrLoot = false
-        local cur = parent
-        local depth = 0
-        while cur and cur ~= workspace and depth < 4 do
-            if cur.Name == "Markers" or cur.Name == "Loot" then
-                inMarkerOrLoot = true; break
-            end
-            cur = cur.Parent; depth = depth + 1
-        end
-        if inMarkerOrLoot then
-            if HasBanknotesDescendant(inst) then return nil end
-            if CONTAINER_NAMES[name] then return "container" end
-            if parentName == "Loot" and inst:IsA("Model") then return "container" end
-            if name:find("Receipts_", 1, true) or name:find("Cash_", 1, true) then return "container" end
-            local count, value = GetMoneyInfo(inst)
-            if count > 0 or value > 0 then return "cash" end
-        end
-
-        if parentName == "BB_Market" and name == "CashPile" then
-            if HasBanknotesDescendant(inst) then return nil end
-            return "cash"
-        end
-    end
-
-    return nil
-end
-
-local function RegisterLoot(inst)
-    if not inst or LootRegistry[inst] then return end
-    local kind = ClassifyLoot(inst)
-    if kind then
-        LootRegistry[inst] = kind
-        LootList[#LootList + 1] = inst
-    end
-end
-
-local function UnregisterLoot(inst)
-    if not LootRegistry[inst] then return end
-    LootRegistry[inst] = nil
-    local vis = LootVisuals[inst]
-    if vis then
-        if vis.bb then vis.bb:Destroy() end
-        LootVisuals[inst] = nil
-    end
-    for i = #LootList, 1, -1 do
-        if LootList[i] == inst then
-            table.remove(LootList, i)
-            break
-        end
-    end
-end
-
-task.spawn(function()
-    local descs = workspace:GetDescendants()
-    for i, d in ipairs(descs) do
-        if i % 500 == 0 then task.wait() end
-        RegisterLoot(d)
-    end
-end)
-
-workspace.DescendantAdded:Connect(function(inst)
-    task.defer(function()
-        if inst.Parent and inst:IsDescendantOf(workspace) then
-            RegisterLoot(inst)
-            if inst.Name == "Banknotes" then RegisterLoot(inst) end
-        end
-    end)
-end)
-
-workspace.DescendantRemoving:Connect(function(inst)
-    if LootRegistry[inst] then UnregisterLoot(inst) end
-    for lootInst in pairs(LootRegistry) do
-        if not lootInst:IsDescendantOf(workspace) then UnregisterLoot(lootInst) end
-    end
-end)
-
-local function GetLootLabel(inst, kind, distM)
-    local count, value = GetMoneyInfo(inst)
-
-    if kind == "bag" then
-        local owner = inst:GetAttribute("OwnerId")
-        local extra = ""
-        if value > 0 then extra = string.format(" $%d", math.floor(value + 0.5)) end
-        return string.format("[BAG] %s%s | %dm", tostring(owner or "?"), extra, distM)
-
-    elseif kind == "cash" then
-        local parts = {}
-        if count > 0 then parts[#parts + 1] = "x" .. tostring(math.floor(count)) end
-        if value > 0 then parts[#parts + 1] = "$" .. tostring(math.floor(value + 0.5)) end
-        local amount = #parts > 0 and (" " .. table.concat(parts, " ")) or ""
-        return string.format("[CASH%s] | %dm", amount, distM)
-
-    elseif kind == "container" then
-        local extra = ""
-        if count > 0 then extra = " x" .. math.floor(count) end
-        if value > 0 then extra ..= string.format(" $%d", math.floor(value + 0.5)) end
-        return string.format("[LOOT] %s%s | %dm", inst.Name, extra, distM)
-
-    elseif kind == "weapon" then
-        local itemId = inst:GetAttribute("ItemId")
-        local holder = inst.Parent
-        local held = holder and (holder:FindFirstChildOfClass("Humanoid") ~= nil)
-        return string.format("[%s] %s | %dm", held and "EQUIPPED" or "WEAPON", tostring(itemId), distM)
-
-    elseif kind == "vehicle" then
-        local owner = inst:GetAttribute("OwnerId")
-        return string.format("[CAR] %s | %dm", tostring(owner or "?"), distM)
-    end
-    return nil
-end
-
-local function EnsureLootVisual(inst)
-    local vis = LootVisuals[inst]
-    if vis then return vis end
-
-    local bb = Instance.new("BillboardGui")
-    bb.Name = "LootTag"
-    bb.Size = UDim2.new(0, 120, 0, 14)
-    bb.AlwaysOnTop = true
-    bb.LightInfluence = 0
-    bb.MaxDistance = math.huge
-    bb.StudsOffset = Vector3.new(0, 1.6, 0)
-    bb.Enabled = false
-    bb.Parent = LootESPFolder
-
-    local lbl = Instance.new("TextLabel")
-    lbl.Size = UDim2.new(1, 0, 1, 0)
-    lbl.BackgroundTransparency = 1
-    lbl.Font = Enum.Font.GothamBold
-    lbl.TextSize = 7
-    lbl.TextColor3 = Color3.fromRGB(255, 255, 255)
-    lbl.TextStrokeColor3 = Color3.fromRGB(0, 0, 0)
-    lbl.TextStrokeTransparency = 0.2
-    lbl.Text = ""
-    lbl.Parent = bb
-
-    vis = {bb = bb, label = lbl}
-    LootVisuals[inst] = vis
-    return vis
-end
-
---=====================================================================
--- LOOP PRINCIPAL
+-- LOOP PRINCIPAL OTIMIZADO
 --=====================================================================
 local lastUpdate = 0
 local lastRefresh = 0
-local lastLootUpdate = 0
+local visibleList = {}
 
-RunService.Heartbeat:Connect(function()
+Bind(RunService.Heartbeat, function()
     local now = os.clock()
 
-    if now - lastRefresh >= 0.5 then
+    if now - lastRefresh >= 1.0 then
         lastRefresh = now
         RefreshCharacters()
     end
 
-    -- LOOT + MAP CASH
-    if now - lastLootUpdate >= States.LootUpdateRate then
-        lastLootUpdate = now
-        local myChar = LocalPlayer.Character
-        local myRoot = myChar and myChar:FindFirstChild("HumanoidRootPart")
-        local myPos = myRoot and myRoot.Position
-
-        local totalNotes = 0
-        local totalValue = 0
-        local cashPiles = 0
-
-        if not States.Enabled or not States.ShowLoot then
-            for _, vis in pairs(LootVisuals) do
-                if vis.bb then vis.bb.Enabled = false end
-            end
-            if MapCashFrame then MapCashFrame.Visible = false end
-        else
-            local candidates = {}
-            for _, inst in ipairs(LootList) do
-                if inst.Parent and inst:IsDescendantOf(workspace) then
-                    local kind = LootRegistry[inst]
-                    if kind then
-                        local count, value = GetMoneyInfo(inst)
-
-                        if kind == "cash" then
-                            if count > 0 then totalNotes += count end
-                            if value > 0 then totalValue += value end
-                            cashPiles += 1
-                        end
-
-                        local pass = false
-                        if kind == "bag" and States.ShowLootBags then pass = true
-                        elseif kind == "cash" and States.ShowLootCash then pass = true
-                        elseif kind == "container" and States.ShowLootContainers then pass = true
-                        elseif kind == "weapon" and States.ShowLootWeapons then pass = true
-                        elseif kind == "vehicle" and States.ShowLootVehicles then pass = true
-                        end
-
-                        if pass then
-                            local part = GetLootPart(inst)
-                            if part then
-                                local isOriginBag = (kind == "bag" and part.Position.Magnitude < 0.1)
-                                if not isOriginBag then
-                                    local dist = myPos and (myPos - part.Position).Magnitude or 99999
-                                    if States.LootMaxDistance <= 0 or dist <= States.LootMaxDistance then
-                                        candidates[#candidates + 1] = { inst = inst, kind = kind, part = part, dist = dist }
-                                    end
-                                end
-                            end
-                        end
-                    end
-                else
-                    UnregisterLoot(inst)
-                end
-            end
-
-            table.sort(candidates, function(a, b) return a.dist < b.dist end)
-
-            local shown = {}
-            local limit = math.min(#candidates, States.MaxLootTags)
-            for i = 1, limit do
-                local c = candidates[i]
-                local vis = EnsureLootVisual(c.inst)
-                if vis then
-                    vis.bb.Adornee = c.part
-                    vis.bb.Enabled = true
-                    local distM = math.floor(c.dist + 0.5)
-                    vis.label.Text = GetLootLabel(c.inst, c.kind, distM) or ""
-                    vis.label.TextColor3 = LootColors[c.kind] or Theme.Text
-                    shown[c.inst] = true
-                end
-            end
-
-            for inst, vis in pairs(LootVisuals) do
-                if not shown[inst] and vis.bb then vis.bb.Enabled = false end
-            end
-
-            -- HUD MAP CASH
-            if States.ShowMapCashHUD then
-                MapCashFrame.Visible = true
-                local valueStr = totalValue > 0 and string.format(" | $%d", math.floor(totalValue + 0.5)) or ""
-                MapCashLbl.Text = string.format("MAP CASH: x%d notas%s | Piles: %d",
-                    math.floor(totalNotes + 0.5), valueStr, cashPiles)
-            else
-                MapCashFrame.Visible = false
-            end
-        end
-    end
-
-    -- PLAYER ESP
     if now - lastUpdate < States.UpdateRate then return end
     lastUpdate = now
 
@@ -1066,41 +676,42 @@ RunService.Heartbeat:Connect(function()
     local myRoot = myChar and myChar:FindFirstChild("HumanoidRootPart")
     local myPos  = myRoot and myRoot.Position
 
-    for _, d in pairs(ESPData) do
-        if d.highlight then d.highlight.Enabled = false end
-        if d.adornment then d.adornment.Enabled = false end
-    end
+    table.clear(visibleList)
 
-    local visibleList = {}
-
+    -- 1) Avalia visibilidade e coleta
     for player, d in pairs(ESPData) do
         local char = d.char
         if player.Parent and char and char:IsDescendantOf(workspace) then
-            local hum  = GetHum(char)
             local root = GetRootPart(char)
-            local head = char:FindFirstChild("Head")
-
-            if d.bb.Adornee == nil or not d.bb.Adornee.Parent then
-                d.bb.Adornee = head or root or GetAnchorPart(char)
-            end
-
             local visible = States.Enabled and (root ~= nil)
-            d.bb.Enabled = visible
-
             if visible then
+                local hum = GetHum(char)
                 local dist = (myPos and root) and (myPos - root.Position).Magnitude or math.huge
                 visibleList[#visibleList + 1] = {
                     player = player, data = d, dist = dist,
                     char = char, hum = hum, root = root
                 }
+            else
+                if d.wasVisible then
+                    d.bb.Enabled = false
+                    if d.highlight then d.highlight.Enabled = false end
+                    if d.adornment then d.adornment.Enabled = false end
+                    d.wasVisible = false
+                end
             end
         else
-            d.bb.Enabled = false
+            if d.wasVisible then
+                d.bb.Enabled = false
+                if d.highlight then d.highlight.Enabled = false end
+                if d.adornment then d.adornment.Enabled = false end
+                d.wasVisible = false
+            end
         end
     end
 
     table.sort(visibleList, function(a, b) return a.dist < b.dist end)
 
+    -- 2) Aplica estado
     for i, entry in ipairs(visibleList) do
         local player = entry.player
         local d      = entry.data
@@ -1115,16 +726,35 @@ RunService.Heartbeat:Connect(function()
         end
         local roleText, roleColor = d.roleText, d.roleColor
 
-        -- HIGHLIGHT FORTE EM COR DO ROLE
+        if not d.wasVisible then
+            d.wasVisible = true
+            d.bb.Enabled = true
+        end
+
+        -- HIGHLIGHT (31 mais próximos)
         if i <= 31 then
             if States.ShowHighlight and d.highlight then
-                d.highlight.FillColor = roleColor
-                d.highlight.OutlineColor = roleColor
-                d.highlight.FillTransparency = States.HighlightFillTransparency
-                d.highlight.OutlineTransparency = 0
-                d.highlight.Enabled = true
+                if d.lastHighlightColor ~= roleColor then
+                    d.lastHighlightColor = roleColor
+                    d.highlight.FillColor = roleColor
+                    d.highlight.OutlineColor = roleColor
+                end
+                if not d.highlightEnabled then
+                    d.highlightEnabled = true
+                    d.highlight.Enabled = true
+                end
+            elseif d.highlightEnabled and d.highlight then
+                d.highlightEnabled = false
+                d.highlight.Enabled = false
+            end
+            if d.adornment and d.adornment.Enabled then
+                d.adornment.Enabled = false
             end
         else
+            if d.highlightEnabled and d.highlight then
+                d.highlightEnabled = false
+                d.highlight.Enabled = false
+            end
             if States.ShowAdornment then
                 if not d.adornment then
                     local ok, adorn = pcall(function()
@@ -1139,36 +769,38 @@ RunService.Heartbeat:Connect(function()
                 if d.adornment and root then
                     d.adornment.Adornee = root
                     d.adornment.Color3 = roleColor
-                    d.adornment.Transparency = 0.20
                     d.adornment.Size = GetAdornmentSize(char)
                     d.adornment.Enabled = true
                 end
+            elseif d.adornment and d.adornment.Enabled then
+                d.adornment.Enabled = false
             end
         end
 
-        -- TAG MÍNIMA
+        -- TOP LABEL (cache por string)
         local distM = math.floor(entry.dist + 0.5)
         local r, g, b = ColorToRGB(roleColor)
-        local parts = {}
-        if States.ShowRole and roleText ~= "" then
-            parts[#parts + 1] = string.format('<font color="rgb(%d,%d,%d)">%s</font>', r, g, b, roleText)
-        end
         local wanted = tonumber(player:GetAttribute("Wanted")) or 0
+        local topText = ""
+        if States.ShowRole and roleText ~= "" then
+            topText = string.format('<font color="rgb(%d,%d,%d)">%s</font>', r, g, b, roleText)
+        end
         if wanted > 0 then
-            parts[#parts + 1] = string.format('<font color="rgb(255,60,60)">[W%d]</font>', wanted)
+            local wstr = string.format('<font color="rgb(255,60,60)">[W%d]</font>', wanted)
+            topText = #topText > 0 and (topText .. " " .. wstr) or wstr
         end
         if States.ShowDistance then
-            parts[#parts + 1] = string.format('<font color="rgb(210,210,220)">| %dm</font>', distM)
+            local dstr = string.format('<font color="rgb(210,210,220)">| %dm</font>', distM)
+            topText = #topText > 0 and (topText .. " " .. dstr) or dstr
         end
-        if #parts > 0 then
-            d.topLbl.Visible = true; d.topLbl.Text = table.concat(parts, " ")
-        else
-            d.topLbl.Visible = false
+        if d.lastTopText ~= topText then
+            d.lastTopText = topText
+            d.topLbl.Text = topText
+            d.topLbl.Visible = (#topText > 0)
         end
-        d.nameLbl.Text = player.Name
 
-        -- HP BAR 4px
-        d.hpBar.Visible = States.ShowHealth
+        -- HP (cache)
+        if States.ShowHealth ~= d.hpBar.Visible then d.hpBar.Visible = States.ShowHealth end
         if States.ShowHealth then
             local hpCur, hpMax
             if hum and hum.MaxHealth > 0 then
@@ -1181,26 +813,40 @@ RunService.Heartbeat:Connect(function()
                 hpMax = 100
             end
             local hpRatio = (hpMax > 0) and math.clamp(hpCur / hpMax, 0, 1) or 0
-            d.hpFill.Size = UDim2.new(hpRatio, 0, 1, 0)
-            d.hpLbl.Text = string.format("HP %d/%d", hpCur, hpMax)
+            if hpRatio ~= d.lastHpRatio then
+                d.lastHpRatio = hpRatio
+                d.hpFill.Size = UDim2.new(hpRatio, 0, 1, 0)
+            end
+            local hpText = string.format("HP %d/%d", hpCur, hpMax)
+            if hpText ~= d.lastHpText then
+                d.lastHpText = hpText
+                d.hpLbl.Text = hpText
+            end
         end
 
-        -- ARMOR BAR 4px (oculta se ArmorMax == 0)
+        -- ARMOR (cache + oculta se Max=0)
         local armor, armorMax = GetArmor(char, player)
-        local showArmorBar = States.ShowArmor and armorMax > 0
-        d.armorBar.Visible = showArmorBar
-        if showArmorBar then
+        local showArmor = States.ShowArmor and armorMax > 0
+        if d.armorBar.Visible ~= showArmor then d.armorBar.Visible = showArmor end
+        if showArmor then
             local armorRatio = math.clamp(armor / armorMax, 0, 1)
-            d.armorFill.Size = UDim2.new(armorRatio, 0, 1, 0)
-            d.armorLbl.Text = string.format("ARMOR %d/%d",
+            if armorRatio ~= d.lastArmorRatio then
+                d.lastArmorRatio = armorRatio
+                d.armorFill.Size = UDim2.new(armorRatio, 0, 1, 0)
+            end
+            local aText = string.format("ARMOR %d/%d",
                 math.floor(armor + 0.5), math.floor(armorMax + 0.5))
+            if aText ~= d.lastArmorText then
+                d.lastArmorText = aText
+                d.armorLbl.Text = aText
+            end
         end
     end
 end)
 
 -- // DRAG, MINIMIZAR E ATALHOS
 local dragging, dragStart, startPos
-TopBar.InputBegan:Connect(function(input)
+Bind(TopBar.InputBegan, function(input)
     if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
         dragging = true; dragStart = input.Position; startPos = Main.Position
         input.Changed:Connect(function()
@@ -1208,7 +854,7 @@ TopBar.InputBegan:Connect(function(input)
         end)
     end
 end)
-UserInputService.InputChanged:Connect(function(input)
+Bind(UserInputService.InputChanged, function(input)
     if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
         local delta = input.Position - dragStart
         Main.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X,
@@ -1226,7 +872,7 @@ FloatBtn.Parent = ScreenGui; Corner(FloatBtn, 12); Stroke(FloatBtn, Theme.CardSt
 MinBtn.MouseButton1Click:Connect(function() Main.Visible = false; FloatBtn.Visible = true end)
 FloatBtn.MouseButton1Click:Connect(function() Main.Visible = true; FloatBtn.Visible = false end)
 
-UserInputService.InputBegan:Connect(function(input, processed)
+Bind(UserInputService.InputBegan, function(input, processed)
     if processed then return end
     if input.KeyCode == Enum.KeyCode.RightShift then
         States.Enabled = not States.Enabled
@@ -1238,4 +884,4 @@ UserInputService.InputBegan:Connect(function(input, processed)
 end)
 
 task.spawn(RefreshCharacters)
-print("[NASA HUB v4.0] carregado — Highlight forte + Loot Map Cash | RightShift / Insert")
+print("[NASA HUB v5.0] carregado — ESP otimizado | RightShift / Insert")
